@@ -69,7 +69,7 @@ RealCUGAN::RealCUGAN(int gpuid, bool _tta_mode, int num_threads)
     bicubic_3x = 0;
     bicubic_4x = 0;
     tta_mode = _tta_mode;
-    pro = false;
+    cfg.pro = false;
 }
 
 RealCUGAN::~RealCUGAN()
@@ -171,7 +171,7 @@ int RealCUGAN::load(const std::wstring& parampath, const std::wstring& modelpath
     {
         std::vector<ncnn::vk_specialization_type> specializations(2);
         specializations[0].i = 0; // RGB 适配
-        specializations[1].i = pro ? 1 : 0; // pro 系权重归一化（工单 40）
+        specializations[1].i = cfg.pro ? 1 : 0; // pro 系权重归一化
 
         {
             static std::vector<uint32_t> spirv;
@@ -272,51 +272,65 @@ int RealCUGAN::load(const std::wstring& parampath, const std::wstring& modelpath
     return 0;
 }
 
+iu::CpuSkeletonConfig RealCUGAN::make_cpu_skeleton_config() const
+{
+    iu::CpuSkeletonConfig sc;
+    sc.cfg = &cfg;
+    sc.net = &net;
+    sc.tta_mode = tta_mode;
+    sc.prepad_rule = iu::PrepadRule::Realcugan;
+    sc.norm_mode = cfg.pro ? iu::NormMode::ProAffine : iu::NormMode::MulInv255;
+    sc.alpha_from_nopad = false;
+    sc.border_type = 2; // ncnn::BORDER_REFLECT
+    sc.scale4_residual = true;
+    sc.merge_alpha = true;
+    sc.write_output = true;
+    sc.early_out = false;
+    sc.tile_size = 0;
+    sc.tile_step = 1;
+    sc.bicubic_2x = bicubic_2x;
+    sc.bicubic_3x = bicubic_3x;
+    sc.bicubic_4x = bicubic_4x;
+    return sc;
+}
+
 int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 {
-    bool syncgap_needed = tilesize < std::max(inimage.w, inimage.h);
+    bool syncgap_needed = cfg.tilesize < std::max(inimage.w, inimage.h);
 
     if (!vkdev)
     {
         // cpu only
-        if (syncgap_needed && syncgap)
+        if (syncgap_needed && cfg.syncgap)
         {
-            if (syncgap == 1)
+            if (cfg.syncgap == 1)
                 return process_cpu_se(inimage, outimage);
-            if (syncgap == 2)
+            if (cfg.syncgap == 2)
                 return process_cpu_se_rough(inimage, outimage);
             // 不可达（engine_core 的 CuganEngine 固定 syncgap=2），且本档缓存网格与 stage2 不一致，启用会静默出坏图。勿启用。
-            if (syncgap == 3)
+            if (cfg.syncgap == 3)
                 return process_cpu_se_very_rough(inimage, outimage);
         }
         else
             return process_cpu(inimage, outimage);
     }
 
-    if (noise == -1 && scale == 1)
+    if (cfg.noise == -1 && cfg.scale == 1)
     {
         outimage = inimage;
         return 0;
     }
 
-    if (syncgap_needed && syncgap)
+    if (syncgap_needed && cfg.syncgap)
     {
-        if (syncgap == 1)
+        if (cfg.syncgap == 1)
             return process_se(inimage, outimage);
-        if (syncgap == 2)
+        if (cfg.syncgap == 2)
             return process_se_rough(inimage, outimage);
         // 同为不可达档位：勿启用（缘由见上方 cpu 分支的说明）
-        if (syncgap == 3)
+        if (cfg.syncgap == 3)
             return process_se_very_rough(inimage, outimage);
     }
-
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
 
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
@@ -326,882 +340,53 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
     opt.workspace_vkallocator = blob_vkallocator;
     opt.staging_vkallocator = staging_vkallocator;
 
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    const size_t in_out_tile_elemsize = opt.use_fp16_storage ? 2u : 4u;
-
-    //#pragma omp parallel for num_threads(2)
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    int ret = iu::skeleton_gpu(
+        vkdev, net, cfg, tta_mode,
+        iu::PrepadRule::Realcugan,
+        realcugan_preproc,
+        cfg.scale == 4 ? realcugan_4x_postproc : realcugan_postproc,
+        cfg.scale == 4 ? iu::PostprocLayout::Realcugan4x : iu::PostprocLayout::Standard,
+        bicubic_2x, bicubic_3x, bicubic_4x,
+        cfg.tilesize, 1, true, opt, inimage, outimage,
+        [this](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
+               const ncnn::Option& opt, ncnn::VkAllocator* blob, ncnn::VkAllocator* staging,
+               int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
-
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        ncnn::Mat in;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            in = ncnn::Mat(w, (in_tile_y1 - in_tile_y0), (unsigned char*)pixeldata + in_tile_y0 * w * channels, (size_t)channels, 1);
-        }
-        else
-        {
-            if (channels == 3)
-            {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-            if (channels == 4)
-            {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-        }
-
-        ncnn::VkCompute cmd(vkdev);
-
-        // upload
-        ncnn::VkMat in_gpu;
-        {
-            cmd.record_clone(in, in_gpu, opt);
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        int out_tile_y0 = std::max(yi * TILE_SIZE_Y, 0);
-        int out_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h);
-
-        ncnn::VkMat out_gpu;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, (size_t)channels, 1, blob_vkallocator);
-        }
-        else
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, channels, (size_t)4u, 1, blob_vkallocator);
-        }
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
-            {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
-            }
-
-            if (tta_mode)
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu[8];
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu[0].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[1].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[2].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[3].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[4].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[5].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[6].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[7].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu[0];
-                    bindings[2] = in_tile_gpu[1];
-                    bindings[3] = in_tile_gpu[2];
-                    bindings[4] = in_tile_gpu[3];
-                    bindings[5] = in_tile_gpu[4];
-                    bindings[6] = in_tile_gpu[5];
-                    bindings[7] = in_tile_gpu[6];
-                    bindings[8] = in_tile_gpu[7];
-                    bindings[9] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu[0].w;
-                    constants[4].i = in_tile_gpu[0].h;
-                    constants[5].i = in_tile_gpu[0].cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu[0].w;
-                    dispatcher.h = in_tile_gpu[0].h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                ncnn::VkMat out_tile_gpu[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(blob_vkallocator);
-                    ex.set_workspace_vkallocator(blob_vkallocator);
-                    ex.set_staging_vkallocator(staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu[ti]);
-
-                    ex.extract("out0", out_tile_gpu[ti], cmd);
-                }
-
-                ncnn::VkMat out_alpha_tile_gpu;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile_gpu = in_alpha_tile_gpu;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                }
-
-                // postproc
-                if (scale == 4)
-                {
-                    std::vector<ncnn::VkMat> bindings(11);
-                    bindings[0] = in_gpu;
-                    bindings[1] = out_tile_gpu[0];
-                    bindings[2] = out_tile_gpu[1];
-                    bindings[3] = out_tile_gpu[2];
-                    bindings[4] = out_tile_gpu[3];
-                    bindings[5] = out_tile_gpu[4];
-                    bindings[6] = out_tile_gpu[5];
-                    bindings[7] = out_tile_gpu[6];
-                    bindings[8] = out_tile_gpu[7];
-                    bindings[9] = out_alpha_tile_gpu;
-                    bindings[10] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(16);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = out_tile_gpu[0].w;
-                    constants[4].i = out_tile_gpu[0].h;
-                    constants[5].i = out_tile_gpu[0].cstep;
-                    constants[6].i = out_gpu.w;
-                    constants[7].i = out_gpu.h;
-                    constants[8].i = out_gpu.cstep;
-                    constants[9].i = xi * TILE_SIZE_X;
-                    constants[10].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[11].i = xi * TILE_SIZE_X * scale;
-                    constants[12].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[13].i = channels;
-                    constants[14].i = out_alpha_tile_gpu.w;
-                    constants[15].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_4x_postproc, bindings, constants, dispatcher);
-                }
-                else
-                {
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = out_tile_gpu[0];
-                    bindings[1] = out_tile_gpu[1];
-                    bindings[2] = out_tile_gpu[2];
-                    bindings[3] = out_tile_gpu[3];
-                    bindings[4] = out_tile_gpu[4];
-                    bindings[5] = out_tile_gpu[5];
-                    bindings[6] = out_tile_gpu[6];
-                    bindings[7] = out_tile_gpu[7];
-                    bindings[8] = out_alpha_tile_gpu;
-                    bindings[9] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(11);
-                    constants[0].i = out_tile_gpu[0].w;
-                    constants[1].i = out_tile_gpu[0].h;
-                    constants[2].i = out_tile_gpu[0].cstep;
-                    constants[3].i = out_gpu.w;
-                    constants[4].i = out_gpu.h;
-                    constants[5].i = out_gpu.cstep;
-                    constants[6].i = xi * TILE_SIZE_X * scale;
-                    constants[7].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[8].i = channels;
-                    constants[9].i = out_alpha_tile_gpu.w;
-                    constants[10].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_postproc, bindings, constants, dispatcher);
-                }
-            }
-            else
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu;
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu.create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu;
-                    bindings[2] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu.w;
-                    constants[4].i = in_tile_gpu.h;
-                    constants[5].i = in_tile_gpu.cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu.w;
-                    dispatcher.h = in_tile_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                ncnn::VkMat out_tile_gpu;
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(blob_vkallocator);
-                    ex.set_workspace_vkallocator(blob_vkallocator);
-                    ex.set_staging_vkallocator(staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu);
-
-                    ex.extract("out0", out_tile_gpu, cmd);
-                }
-
-                ncnn::VkMat out_alpha_tile_gpu;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile_gpu = in_alpha_tile_gpu;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                }
-
-                // postproc
-                if (scale == 4)
-                {
-                    std::vector<ncnn::VkMat> bindings(4);
-                    bindings[0] = in_gpu;
-                    bindings[1] = out_tile_gpu;
-                    bindings[2] = out_alpha_tile_gpu;
-                    bindings[3] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(16);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = out_tile_gpu.w;
-                    constants[4].i = out_tile_gpu.h;
-                    constants[5].i = out_tile_gpu.cstep;
-                    constants[6].i = out_gpu.w;
-                    constants[7].i = out_gpu.h;
-                    constants[8].i = out_gpu.cstep;
-                    constants[9].i = xi * TILE_SIZE_X;
-                    constants[10].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[11].i = xi * TILE_SIZE_X * scale;
-                    constants[12].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[13].i = channels;
-                    constants[14].i = out_alpha_tile_gpu.w;
-                    constants[15].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_4x_postproc, bindings, constants, dispatcher);
-                }
-                else
-                {
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = out_tile_gpu;
-                    bindings[1] = out_alpha_tile_gpu;
-                    bindings[2] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(11);
-                    constants[0].i = out_tile_gpu.w;
-                    constants[1].i = out_tile_gpu.h;
-                    constants[2].i = out_tile_gpu.cstep;
-                    constants[3].i = out_gpu.w;
-                    constants[4].i = out_gpu.h;
-                    constants[5].i = out_gpu.cstep;
-                    constants[6].i = xi * TILE_SIZE_X * scale;
-                    constants[7].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[8].i = channels;
-                    constants[9].i = out_alpha_tile_gpu.w;
-                    constants[10].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_postproc, bindings, constants, dispatcher);
-                }
-            }
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        // download
-        {
-            ncnn::Mat out;
-
-            if (opt.use_fp16_storage && opt.use_int8_storage)
-            {
-                out = ncnn::Mat(out_gpu.w, out_gpu.h, (unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, (size_t)channels, 1);
-            }
-
-            cmd.record_clone(out_gpu, out, opt);
-
-            cmd.submit_and_wait();
-
-            if (!(opt.use_fp16_storage && opt.use_int8_storage))
-            {
-                if (channels == 3)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGB);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGB);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGBA);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGBA);
-#endif
-                }
-            }
-        }
-    }
+            (void)opt;
+            (void)ti;
+            (void)yi;
+            (void)xi;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(blob);
+            ex.set_workspace_vkallocator(blob);
+            ex.set_staging_vkallocator(staging);
+            ex.input("in0", in_tile);
+            ex.extract("out0", out_tile, cmd);
+        });
 
     vkdev->reclaim_blob_allocator(blob_vkallocator);
     vkdev->reclaim_staging_allocator(staging_vkallocator);
 
-    return 0;
+    return ret;
 }
 
 int RealCUGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 {
-    if (noise == -1 && scale == 1)
-    {
-        outimage = inimage;
-        return 0;
-    }
+    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    sc.early_out = true;
 
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    return iu::skeleton_cpu(
+        sc, inimage, outimage,
+        [this](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
-
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
-            {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
-            }
-
-            int in_tile_x0 = std::max(xi * TILE_SIZE_X - prepadding, 0);
-            int in_tile_x1 = std::min((xi + 1) * TILE_SIZE_X + prepadding_right, w);
-
-            // crop tile
-            ncnn::Mat in;
-            {
-                if (channels == 3)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
-            }
-
-            ncnn::Mat out;
-
-            if (tta_mode)
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile[8];
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile[0].create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr0 = in_tile[0].channel(q);
-
-                        for (int i = 0; i < in.h; i++)
-                        {
-                            for (int j = 0; j < in.w; j++)
-                            {
-                                *outptr0++ = norm_in(*ptr++);
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile[0], in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile[0] = in_tile_padded;
-                }
-
-                // the other 7 directions
-                {
-                    in_tile[1].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[2].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[3].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[4].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[5].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[6].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[7].create(in_tile[0].h, in_tile[0].w, 3);
-
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const ncnn::Mat in_tile_0 = in_tile[0].channel(q);
-                        ncnn::Mat in_tile_1 = in_tile[1].channel(q);
-                        ncnn::Mat in_tile_2 = in_tile[2].channel(q);
-                        ncnn::Mat in_tile_3 = in_tile[3].channel(q);
-                        ncnn::Mat in_tile_4 = in_tile[4].channel(q);
-                        ncnn::Mat in_tile_5 = in_tile[5].channel(q);
-                        ncnn::Mat in_tile_6 = in_tile[6].channel(q);
-                        ncnn::Mat in_tile_7 = in_tile[7].channel(q);
-
-                        for (int i = 0; i < in_tile[0].h; i++)
-                        {
-                            const float* outptr0 = in_tile_0.row(i);
-                            float* outptr1 = in_tile_1.row(in_tile[0].h - 1 - i);
-                            float* outptr2 = in_tile_2.row(i) + in_tile[0].w - 1;
-                            float* outptr3 = in_tile_3.row(in_tile[0].h - 1 - i) + in_tile[0].w - 1;
-
-                            for (int j = 0; j < in_tile[0].w; j++)
-                            {
-                                float* outptr4 = in_tile_4.row(j) + i;
-                                float* outptr5 = in_tile_5.row(in_tile[0].w - 1 - j) + i;
-                                float* outptr6 = in_tile_6.row(j) + in_tile[0].h - 1 - i;
-                                float* outptr7 = in_tile_7.row(in_tile[0].w - 1 - j) + in_tile[0].h - 1 - i;
-
-                                float v = *outptr0++;
-
-                                *outptr1++ = v;
-                                *outptr2-- = v;
-                                *outptr3-- = v;
-                                *outptr4 = v;
-                                *outptr5 = v;
-                                *outptr6 = v;
-                                *outptr7 = v;
-                            }
-                        }
-                    }
-                }
-
-                // realcugan
-                ncnn::Mat out_tile[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile[ti]);
-
-                    ex.extract("out0", out_tile[ti]);
-                }
-
-                ncnn::Mat out_alpha_tile;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile = in_alpha_tile;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                }
-
-                // postproc and merge alpha
-                {
-                    out.create(tile_w_nopad * scale, tile_h_nopad * scale, channels);
-                    if (scale == 4)
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            const ncnn::Mat out_tile_0 = out_tile[0].channel(q);
-                            const ncnn::Mat out_tile_1 = out_tile[1].channel(q);
-                            const ncnn::Mat out_tile_2 = out_tile[2].channel(q);
-                            const ncnn::Mat out_tile_3 = out_tile[3].channel(q);
-                            const ncnn::Mat out_tile_4 = out_tile[4].channel(q);
-                            const ncnn::Mat out_tile_5 = out_tile[5].channel(q);
-                            const ncnn::Mat out_tile_6 = out_tile[6].channel(q);
-                            const ncnn::Mat out_tile_7 = out_tile[7].channel(q);
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* inptr = in_tile[0].channel(q).row(prepadding + i / 4) + prepadding;
-                                const float* ptr0 = out_tile_0.row(i);
-                                const float* ptr1 = out_tile_1.row(out_tile[0].h - 1 - i);
-                                const float* ptr2 = out_tile_2.row(i) + out_tile[0].w - 1;
-                                const float* ptr3 = out_tile_3.row(out_tile[0].h - 1 - i) + out_tile[0].w - 1;
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    const float* ptr4 = out_tile_4.row(j) + i;
-                                    const float* ptr5 = out_tile_5.row(out_tile[0].w - 1 - j) + i;
-                                    const float* ptr6 = out_tile_6.row(j) + out_tile[0].h - 1 - i;
-                                    const float* ptr7 = out_tile_7.row(out_tile[0].w - 1 - j) + out_tile[0].h - 1 - i;
-
-                                    float v = (*ptr0++ + *ptr1++ + *ptr2-- + *ptr3-- + *ptr4 + *ptr5 + *ptr6 + *ptr7) / 8;
-
-                                    // 与 GPU 的 4x postproc 同式：残差在归一化域相加后再反归一化。
-                                    // 原式 denorm_out(v) + inptr*255 在 pro 权重上是错的（inptr 已是归一化值）
-                                    *outptr++ = denorm_out(v + inptr[j / 4]) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            const ncnn::Mat out_tile_0 = out_tile[0].channel(q);
-                            const ncnn::Mat out_tile_1 = out_tile[1].channel(q);
-                            const ncnn::Mat out_tile_2 = out_tile[2].channel(q);
-                            const ncnn::Mat out_tile_3 = out_tile[3].channel(q);
-                            const ncnn::Mat out_tile_4 = out_tile[4].channel(q);
-                            const ncnn::Mat out_tile_5 = out_tile[5].channel(q);
-                            const ncnn::Mat out_tile_6 = out_tile[6].channel(q);
-                            const ncnn::Mat out_tile_7 = out_tile[7].channel(q);
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* ptr0 = out_tile_0.row(i);
-                                const float* ptr1 = out_tile_1.row(out_tile[0].h - 1 - i);
-                                const float* ptr2 = out_tile_2.row(i) + out_tile[0].w - 1;
-                                const float* ptr3 = out_tile_3.row(out_tile[0].h - 1 - i) + out_tile[0].w - 1;
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    const float* ptr4 = out_tile_4.row(j) + i;
-                                    const float* ptr5 = out_tile_5.row(out_tile[0].w - 1 - j) + i;
-                                    const float* ptr6 = out_tile_6.row(j) + out_tile[0].h - 1 - i;
-                                    const float* ptr7 = out_tile_7.row(out_tile[0].w - 1 - j) + out_tile[0].h - 1 - i;
-
-                                    float v = (*ptr0++ + *ptr1++ + *ptr2-- + *ptr3-- + *ptr4 + *ptr5 + *ptr6 + *ptr7) / 8;
-
-                                    *outptr++ = denorm_out(v) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        memcpy(out.channel_range(3, 1), out_alpha_tile, out_alpha_tile.total() * sizeof(float));
-                    }
-                }
-            }
-            else
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile;
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile.create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr = in_tile.channel(q);
-
-                        for (int i = 0; i < in.w * in.h; i++)
-                        {
-                            *outptr++ = norm_in(*ptr++);
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile, in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile = in_tile_padded;
-                }
-
-                // realcugan
-                ncnn::Mat out_tile;
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile);
-
-                    ex.extract("out0", out_tile);
-                }
-
-                ncnn::Mat out_alpha_tile;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile = in_alpha_tile;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                }
-
-                // postproc and merge alpha
-                {
-                    out.create(tile_w_nopad * scale, tile_h_nopad * scale, channels);
-                    if (scale == 4)
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* inptr = in_tile.channel(q).row(prepadding + i / 4) + prepadding;
-                                const float* ptr = out_tile.channel(q).row(i);
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    // 同上（非 TTA 路径）：残差在归一化域相加后再反归一化
-                                    *outptr++ = denorm_out(*ptr++ + inptr[j / 4]) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* ptr = out_tile.channel(q).row(i);
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    *outptr++ = denorm_out(*ptr++) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        memcpy(out.channel_range(3, 1), out_alpha_tile, out_alpha_tile.total() * sizeof(float));
-                    }
-                }
-            }
-
-            {
-                if (channels == 3)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGB, w * scale * channels);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGB, w * scale * channels);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGBA, w * scale * channels);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGBA, w * scale * channels);
-#endif
-                }
-            }
-        }
-    }
-
-    return 0;
+            (void)ti;
+            (void)yi;
+            (void)xi;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("in0", in_tile);
+            ex.extract("out0", out_tile);
+        });
 }
-
 int RealCUGAN::process_se(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 {
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
@@ -1393,807 +578,93 @@ int RealCUGAN::process_cpu_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& ou
 
 int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    const size_t in_out_tile_elemsize = opt.use_fp16_storage ? 2u : 4u;
-
-    //#pragma omp parallel for num_threads(2)
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    ncnn::Mat dummy;
+    return iu::skeleton_gpu(
+        vkdev, net, cfg, tta_mode,
+        iu::PrepadRule::Realcugan, realcugan_preproc, nullptr, iu::PostprocLayout::Standard,
+        bicubic_2x, bicubic_3x, bicubic_4x,
+        cfg.tilesize, 1, false, opt, inimage, dummy,
+        [this, &names, &outnames, &cache](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
+               const ncnn::Option& opt, ncnn::VkAllocator* blob, ncnn::VkAllocator* staging,
+               int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
+            (void)out_tile;
+            (void)blob;
+            (void)staging;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(opt.blob_vkallocator);
+            ex.set_workspace_vkallocator(opt.blob_vkallocator);
+            ex.set_staging_vkallocator(opt.staging_vkallocator);
+            ex.input("in0", in_tile);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        ncnn::Mat in;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            in = ncnn::Mat(w, (in_tile_y1 - in_tile_y0), (unsigned char*)pixeldata + in_tile_y0 * w * channels, (size_t)channels, 1);
-        }
-        else
-        {
-            if (channels == 3)
+            for (size_t i = 0; i < names.size(); i++)
             {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-            if (channels == 4)
-            {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-        }
-
-        ncnn::VkCompute cmd(vkdev);
-
-        // upload
-        ncnn::VkMat in_gpu;
-        {
-            cmd.record_clone(in, in_gpu, opt);
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        int out_tile_y0 = std::max(yi * TILE_SIZE_Y, 0);
-        int out_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h);
-
-        ncnn::VkMat out_gpu;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, (size_t)channels, 1, opt.blob_vkallocator);
-        }
-        else
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, channels, (size_t)4u, 1, opt.blob_vkallocator);
-        }
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
-            {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                ex.input(names[i].c_str(), feat);
             }
 
-            if (tta_mode)
+            for (size_t i = 0; i < outnames.size(); i++)
             {
-                // preproc
-                ncnn::VkMat in_tile_gpu[8];
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu[0].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[1].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[2].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[3].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[4].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[5].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[6].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[7].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu[0];
-                    bindings[2] = in_tile_gpu[1];
-                    bindings[3] = in_tile_gpu[2];
-                    bindings[4] = in_tile_gpu[3];
-                    bindings[5] = in_tile_gpu[4];
-                    bindings[6] = in_tile_gpu[5];
-                    bindings[7] = in_tile_gpu[6];
-                    bindings[8] = in_tile_gpu[7];
-                    bindings[9] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu[0].w;
-                    constants[4].i = in_tile_gpu[0].h;
-                    constants[5].i = in_tile_gpu[0].cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu[0].w;
-                    dispatcher.h = in_tile_gpu[0].h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                ncnn::VkMat out_tile_gpu[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(opt.blob_vkallocator);
-                    ex.set_workspace_vkallocator(opt.blob_vkallocator);
-                    ex.set_staging_vkallocator(opt.staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu[ti]);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, ti, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        ex.extract(outnames[i].c_str(), feat, cmd);
-
-                        cache.save(yi, xi, ti, outnames[i], feat);
-                    }
-                }
+                ncnn::VkMat feat;
+                ex.extract(outnames[i].c_str(), feat, cmd);
+                cache.save(yi, xi, ti, outnames[i], feat);
             }
-            else
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu;
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu.create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu;
-                    bindings[2] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu.w;
-                    constants[4].i = in_tile_gpu.h;
-                    constants[5].i = in_tile_gpu.cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu.w;
-                    dispatcher.h = in_tile_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(opt.blob_vkallocator);
-                    ex.set_workspace_vkallocator(opt.blob_vkallocator);
-                    ex.set_staging_vkallocator(opt.staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        ex.extract(outnames[i].c_str(), feat, cmd);
-
-                        cache.save(yi, xi, 0, outnames[i], feat);
-                    }
-                }
-            }
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        cmd.submit_and_wait();
-        cmd.reset();
-    }
-
-    return 0;
+        });
 }
 
 int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    const size_t in_out_tile_elemsize = opt.use_fp16_storage ? 2u : 4u;
-
-    //#pragma omp parallel for num_threads(2)
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    return iu::skeleton_gpu(
+        vkdev, net, cfg, tta_mode,
+        iu::PrepadRule::Realcugan,
+        realcugan_preproc,
+        cfg.scale == 4 ? realcugan_4x_postproc : realcugan_postproc,
+        cfg.scale == 4 ? iu::PostprocLayout::Realcugan4x : iu::PostprocLayout::Standard,
+        bicubic_2x, bicubic_3x, bicubic_4x,
+        cfg.tilesize, 1, true, opt, inimage, outimage,
+        [this, &names, &cache](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
+               const ncnn::Option& opt, ncnn::VkAllocator* blob, ncnn::VkAllocator* staging,
+               int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
+            (void)blob;
+            (void)staging;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(opt.blob_vkallocator);
+            ex.set_workspace_vkallocator(opt.blob_vkallocator);
+            ex.set_staging_vkallocator(opt.staging_vkallocator);
+            ex.input("in0", in_tile);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        ncnn::Mat in;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            in = ncnn::Mat(w, (in_tile_y1 - in_tile_y0), (unsigned char*)pixeldata + in_tile_y0 * w * channels, (size_t)channels, 1);
-        }
-        else
-        {
-            if (channels == 3)
+            for (size_t i = 0; i < names.size(); i++)
             {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-            if (channels == 4)
-            {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-        }
-
-        ncnn::VkCompute cmd(vkdev);
-
-        // upload
-        ncnn::VkMat in_gpu;
-        {
-            cmd.record_clone(in, in_gpu, opt);
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        int out_tile_y0 = std::max(yi * TILE_SIZE_Y, 0);
-        int out_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h);
-
-        ncnn::VkMat out_gpu;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, (size_t)channels, 1, opt.blob_vkallocator);
-        }
-        else
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, channels, (size_t)4u, 1, opt.blob_vkallocator);
-        }
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
-            {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                ex.input(names[i].c_str(), feat);
             }
 
-            if (tta_mode)
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu[8];
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu[0].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[1].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[2].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[3].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[4].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[5].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[6].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[7].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu[0];
-                    bindings[2] = in_tile_gpu[1];
-                    bindings[3] = in_tile_gpu[2];
-                    bindings[4] = in_tile_gpu[3];
-                    bindings[5] = in_tile_gpu[4];
-                    bindings[6] = in_tile_gpu[5];
-                    bindings[7] = in_tile_gpu[6];
-                    bindings[8] = in_tile_gpu[7];
-                    bindings[9] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu[0].w;
-                    constants[4].i = in_tile_gpu[0].h;
-                    constants[5].i = in_tile_gpu[0].cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu[0].w;
-                    dispatcher.h = in_tile_gpu[0].h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                ncnn::VkMat out_tile_gpu[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(opt.blob_vkallocator);
-                    ex.set_workspace_vkallocator(opt.blob_vkallocator);
-                    ex.set_staging_vkallocator(opt.staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu[ti]);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, ti, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    ex.extract("out0", out_tile_gpu[ti], cmd);
-                }
-
-                ncnn::VkMat out_alpha_tile_gpu;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile_gpu = in_alpha_tile_gpu;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                }
-
-                // postproc
-                if (scale == 4)
-                {
-                    std::vector<ncnn::VkMat> bindings(11);
-                    bindings[0] = in_gpu;
-                    bindings[1] = out_tile_gpu[0];
-                    bindings[2] = out_tile_gpu[1];
-                    bindings[3] = out_tile_gpu[2];
-                    bindings[4] = out_tile_gpu[3];
-                    bindings[5] = out_tile_gpu[4];
-                    bindings[6] = out_tile_gpu[5];
-                    bindings[7] = out_tile_gpu[6];
-                    bindings[8] = out_tile_gpu[7];
-                    bindings[9] = out_alpha_tile_gpu;
-                    bindings[10] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(16);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = out_tile_gpu[0].w;
-                    constants[4].i = out_tile_gpu[0].h;
-                    constants[5].i = out_tile_gpu[0].cstep;
-                    constants[6].i = out_gpu.w;
-                    constants[7].i = out_gpu.h;
-                    constants[8].i = out_gpu.cstep;
-                    constants[9].i = xi * TILE_SIZE_X;
-                    constants[10].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[11].i = xi * TILE_SIZE_X * scale;
-                    constants[12].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[13].i = channels;
-                    constants[14].i = out_alpha_tile_gpu.w;
-                    constants[15].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_4x_postproc, bindings, constants, dispatcher);
-                }
-                else
-                {
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = out_tile_gpu[0];
-                    bindings[1] = out_tile_gpu[1];
-                    bindings[2] = out_tile_gpu[2];
-                    bindings[3] = out_tile_gpu[3];
-                    bindings[4] = out_tile_gpu[4];
-                    bindings[5] = out_tile_gpu[5];
-                    bindings[6] = out_tile_gpu[6];
-                    bindings[7] = out_tile_gpu[7];
-                    bindings[8] = out_alpha_tile_gpu;
-                    bindings[9] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(11);
-                    constants[0].i = out_tile_gpu[0].w;
-                    constants[1].i = out_tile_gpu[0].h;
-                    constants[2].i = out_tile_gpu[0].cstep;
-                    constants[3].i = out_gpu.w;
-                    constants[4].i = out_gpu.h;
-                    constants[5].i = out_gpu.cstep;
-                    constants[6].i = xi * TILE_SIZE_X * scale;
-                    constants[7].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[8].i = channels;
-                    constants[9].i = out_alpha_tile_gpu.w;
-                    constants[10].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_postproc, bindings, constants, dispatcher);
-                }
-            }
-            else
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu;
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu.create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu;
-                    bindings[2] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu.w;
-                    constants[4].i = in_tile_gpu.h;
-                    constants[5].i = in_tile_gpu.cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu.w;
-                    dispatcher.h = in_tile_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                ncnn::VkMat out_tile_gpu;
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(opt.blob_vkallocator);
-                    ex.set_workspace_vkallocator(opt.blob_vkallocator);
-                    ex.set_staging_vkallocator(opt.staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    ex.extract("out0", out_tile_gpu, cmd);
-                }
-
-                ncnn::VkMat out_alpha_tile_gpu;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile_gpu = in_alpha_tile_gpu;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                }
-
-                // postproc
-                if (scale == 4)
-                {
-                    std::vector<ncnn::VkMat> bindings(4);
-                    bindings[0] = in_gpu;
-                    bindings[1] = out_tile_gpu;
-                    bindings[2] = out_alpha_tile_gpu;
-                    bindings[3] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(16);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = out_tile_gpu.w;
-                    constants[4].i = out_tile_gpu.h;
-                    constants[5].i = out_tile_gpu.cstep;
-                    constants[6].i = out_gpu.w;
-                    constants[7].i = out_gpu.h;
-                    constants[8].i = out_gpu.cstep;
-                    constants[9].i = xi * TILE_SIZE_X;
-                    constants[10].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[11].i = xi * TILE_SIZE_X * scale;
-                    constants[12].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[13].i = channels;
-                    constants[14].i = out_alpha_tile_gpu.w;
-                    constants[15].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_4x_postproc, bindings, constants, dispatcher);
-                }
-                else
-                {
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = out_tile_gpu;
-                    bindings[1] = out_alpha_tile_gpu;
-                    bindings[2] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(11);
-                    constants[0].i = out_tile_gpu.w;
-                    constants[1].i = out_tile_gpu.h;
-                    constants[2].i = out_tile_gpu.cstep;
-                    constants[3].i = out_gpu.w;
-                    constants[4].i = out_gpu.h;
-                    constants[5].i = out_gpu.cstep;
-                    constants[6].i = xi * TILE_SIZE_X * scale;
-                    constants[7].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[8].i = channels;
-                    constants[9].i = out_alpha_tile_gpu.w;
-                    constants[10].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_postproc, bindings, constants, dispatcher);
-                }
-            }
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        // download
-        {
-            ncnn::Mat out;
-
-            if (opt.use_fp16_storage && opt.use_int8_storage)
-            {
-                out = ncnn::Mat(out_gpu.w, out_gpu.h, (unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, (size_t)channels, 1);
-            }
-
-            cmd.record_clone(out_gpu, out, opt);
-
-            cmd.submit_and_wait();
-
-            if (!(opt.use_fp16_storage && opt.use_int8_storage))
-            {
-                if (channels == 3)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGB);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGB);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGBA);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGBA);
-#endif
-                }
-            }
-        }
-    }
-
-    return 0;
+            ex.extract("out0", out_tile, cmd);
+        });
 }
-
 int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::VkMat> > feats(names.size());
-    for (int yi = 0; yi < ytiles; yi++)
+    const int blocks = iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::VkMat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = ytiles * xtiles * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     ncnn::VkCompute cmd(vkdev);
 
@@ -2264,357 +735,76 @@ int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<s
     cmd.submit_and_wait();
     cmd.reset();
 
-
-    for (int yi = 0; yi < ytiles; yi++)
+    iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }
 
 int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = 32;
-    const int TILE_SIZE_Y = 32;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    const size_t in_out_tile_elemsize = opt.use_fp16_storage ? 2u : 4u;
-
-    //#pragma omp parallel for num_threads(2)
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    ncnn::Mat dummy;
+    return iu::skeleton_gpu(
+        vkdev, net, cfg, tta_mode,
+        iu::PrepadRule::Realcugan, realcugan_preproc, nullptr, iu::PostprocLayout::Standard,
+        bicubic_2x, bicubic_3x, bicubic_4x,
+        32, 3, false, opt, inimage, dummy,
+        [this, &names, &outnames, &cache](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
+               const ncnn::Option& opt, ncnn::VkAllocator* blob, ncnn::VkAllocator* staging,
+               int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
+            (void)out_tile;
+            (void)blob;
+            (void)staging;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(opt.blob_vkallocator);
+            ex.set_workspace_vkallocator(opt.blob_vkallocator);
+            ex.set_staging_vkallocator(opt.staging_vkallocator);
+            ex.input("in0", in_tile);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        ncnn::Mat in;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            in = ncnn::Mat(w, (in_tile_y1 - in_tile_y0), (unsigned char*)pixeldata + in_tile_y0 * w * channels, (size_t)channels, 1);
-        }
-        else
-        {
-            if (channels == 3)
+            for (size_t i = 0; i < names.size(); i++)
             {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-            if (channels == 4)
-            {
-#if _WIN32
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#else
-                in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-#endif
-            }
-        }
-
-        ncnn::VkCompute cmd(vkdev);
-
-        // upload
-        ncnn::VkMat in_gpu;
-        {
-            cmd.record_clone(in, in_gpu, opt);
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        int out_tile_y0 = std::max(yi * TILE_SIZE_Y, 0);
-        int out_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h);
-
-        ncnn::VkMat out_gpu;
-        if (opt.use_fp16_storage && opt.use_int8_storage)
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, (size_t)channels, 1, opt.blob_vkallocator);
-        }
-        else
-        {
-            out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, channels, (size_t)4u, 1, opt.blob_vkallocator);
-        }
-
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
-            {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                ex.input(names[i].c_str(), feat);
             }
 
-            if (tta_mode)
+            for (size_t i = 0; i < outnames.size(); i++)
             {
-                // preproc
-                ncnn::VkMat in_tile_gpu[8];
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu[0].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[1].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[2].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[3].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[4].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[5].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[6].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    in_tile_gpu[7].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu[0];
-                    bindings[2] = in_tile_gpu[1];
-                    bindings[3] = in_tile_gpu[2];
-                    bindings[4] = in_tile_gpu[3];
-                    bindings[5] = in_tile_gpu[4];
-                    bindings[6] = in_tile_gpu[5];
-                    bindings[7] = in_tile_gpu[6];
-                    bindings[8] = in_tile_gpu[7];
-                    bindings[9] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu[0].w;
-                    constants[4].i = in_tile_gpu[0].h;
-                    constants[5].i = in_tile_gpu[0].cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu[0].w;
-                    dispatcher.h = in_tile_gpu[0].h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                ncnn::VkMat out_tile_gpu[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(opt.blob_vkallocator);
-                    ex.set_workspace_vkallocator(opt.blob_vkallocator);
-                    ex.set_staging_vkallocator(opt.staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu[ti]);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, ti, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        ex.extract(outnames[i].c_str(), feat, cmd);
-
-                        cache.save(yi, xi, ti, outnames[i], feat);
-                    }
-                }
+                ncnn::VkMat feat;
+                ex.extract(outnames[i].c_str(), feat, cmd);
+                cache.save(yi, xi, ti, outnames[i], feat);
             }
-            else
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu;
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding_right;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding_bottom;
-
-                    in_tile_gpu.create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, opt.blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu;
-                    bindings[2] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu.w;
-                    constants[4].i = in_tile_gpu.h;
-                    constants[5].i = in_tile_gpu.cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu.w;
-                    dispatcher.h = in_tile_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realcugan
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(opt.blob_vkallocator);
-                    ex.set_workspace_vkallocator(opt.blob_vkallocator);
-                    ex.set_staging_vkallocator(opt.staging_vkallocator);
-
-                    ex.input("in0", in_tile_gpu);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::VkMat feat;
-                        ex.extract(outnames[i].c_str(), feat, cmd);
-
-                        cache.save(yi, xi, 0, outnames[i], feat);
-                    }
-                }
-            }
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        cmd.submit_and_wait();
-        cmd.reset();
-    }
-
-    return 0;
+        });
 }
-
 int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = 32;
-    const int TILE_SIZE_Y = 32;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::VkMat> > feats(names.size());
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    const int blocks = iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::VkMat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = (ytiles / 3) * (xtiles / 3) * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     ncnn::VkCompute cmd(vkdev);
 
@@ -2685,776 +875,99 @@ int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const st
     cmd.submit_and_wait();
     cmd.reset();
 
-
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 2, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }
 
 int RealCUGAN::process_cpu_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
+    ncnn::Mat dummy;
+    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    sc.write_output = false;
 
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    return iu::skeleton_cpu(
+        sc, inimage, dummy,
+        [this, &names, &outnames, &cache](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
+            (void)out_tile;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("in0", in_tile);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
+            for (size_t i = 0; i < names.size(); i++)
             {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                ex.input(names[i].c_str(), feat);
             }
 
-            int in_tile_x0 = std::max(xi * TILE_SIZE_X - prepadding, 0);
-            int in_tile_x1 = std::min((xi + 1) * TILE_SIZE_X + prepadding_right, w);
-
-            // crop tile
-            ncnn::Mat in;
+            for (size_t i = 0; i < outnames.size(); i++)
             {
-                if (channels == 3)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
+                ncnn::Mat feat;
+                ex.extract(outnames[i].c_str(), feat);
+                cache.save(yi, xi, ti, outnames[i], feat);
             }
-
-            ncnn::Mat out;
-
-            if (tta_mode)
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile[8];
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile[0].create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr0 = in_tile[0].channel(q);
-
-                        for (int i = 0; i < in.h; i++)
-                        {
-                            for (int j = 0; j < in.w; j++)
-                            {
-                                *outptr0++ = norm_in(*ptr++);
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile[0], in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile[0] = in_tile_padded;
-                }
-
-                // the other 7 directions
-                {
-                    in_tile[1].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[2].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[3].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[4].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[5].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[6].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[7].create(in_tile[0].h, in_tile[0].w, 3);
-
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const ncnn::Mat in_tile_0 = in_tile[0].channel(q);
-                        ncnn::Mat in_tile_1 = in_tile[1].channel(q);
-                        ncnn::Mat in_tile_2 = in_tile[2].channel(q);
-                        ncnn::Mat in_tile_3 = in_tile[3].channel(q);
-                        ncnn::Mat in_tile_4 = in_tile[4].channel(q);
-                        ncnn::Mat in_tile_5 = in_tile[5].channel(q);
-                        ncnn::Mat in_tile_6 = in_tile[6].channel(q);
-                        ncnn::Mat in_tile_7 = in_tile[7].channel(q);
-
-                        for (int i = 0; i < in_tile[0].h; i++)
-                        {
-                            const float* outptr0 = in_tile_0.row(i);
-                            float* outptr1 = in_tile_1.row(in_tile[0].h - 1 - i);
-                            float* outptr2 = in_tile_2.row(i) + in_tile[0].w - 1;
-                            float* outptr3 = in_tile_3.row(in_tile[0].h - 1 - i) + in_tile[0].w - 1;
-
-                            for (int j = 0; j < in_tile[0].w; j++)
-                            {
-                                float* outptr4 = in_tile_4.row(j) + i;
-                                float* outptr5 = in_tile_5.row(in_tile[0].w - 1 - j) + i;
-                                float* outptr6 = in_tile_6.row(j) + in_tile[0].h - 1 - i;
-                                float* outptr7 = in_tile_7.row(in_tile[0].w - 1 - j) + in_tile[0].h - 1 - i;
-
-                                float v = *outptr0++;
-
-                                *outptr1++ = v;
-                                *outptr2-- = v;
-                                *outptr3-- = v;
-                                *outptr4 = v;
-                                *outptr5 = v;
-                                *outptr6 = v;
-                                *outptr7 = v;
-                            }
-                        }
-                    }
-                }
-
-                // realcugan
-                ncnn::Mat out_tile[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile[ti]);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, ti, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        ex.extract(outnames[i].c_str(), feat);
-
-                        cache.save(yi, xi, ti, outnames[i], feat);
-                    }
-                }
-            }
-            else
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile;
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile.create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr = in_tile.channel(q);
-
-                        for (int i = 0; i < in.w * in.h; i++)
-                        {
-                            *outptr++ = norm_in(*ptr++);
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile, in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile = in_tile_padded;
-                }
-
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        ex.extract(outnames[i].c_str(), feat);
-
-                        cache.save(yi, xi, 0, outnames[i], feat);
-                    }
-                }
-            }
-        }
-    }
-
-    return 0;
+        });
 }
 
 int RealCUGAN::process_cpu_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
+    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
 
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    return iu::skeleton_cpu(
+        sc, inimage, outimage,
+        [this, &names, &cache](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("in0", in_tile);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
+            for (size_t i = 0; i < names.size(); i++)
             {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                ex.input(names[i].c_str(), feat);
             }
 
-            int in_tile_x0 = std::max(xi * TILE_SIZE_X - prepadding, 0);
-            int in_tile_x1 = std::min((xi + 1) * TILE_SIZE_X + prepadding_right, w);
-
-            // crop tile
-            ncnn::Mat in;
-            {
-                if (channels == 3)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
-            }
-
-            ncnn::Mat out;
-
-            if (tta_mode)
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile[8];
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile[0].create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr0 = in_tile[0].channel(q);
-
-                        for (int i = 0; i < in.h; i++)
-                        {
-                            for (int j = 0; j < in.w; j++)
-                            {
-                                *outptr0++ = norm_in(*ptr++);
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile[0], in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile[0] = in_tile_padded;
-                }
-
-                // the other 7 directions
-                {
-                    in_tile[1].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[2].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[3].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[4].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[5].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[6].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[7].create(in_tile[0].h, in_tile[0].w, 3);
-
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const ncnn::Mat in_tile_0 = in_tile[0].channel(q);
-                        ncnn::Mat in_tile_1 = in_tile[1].channel(q);
-                        ncnn::Mat in_tile_2 = in_tile[2].channel(q);
-                        ncnn::Mat in_tile_3 = in_tile[3].channel(q);
-                        ncnn::Mat in_tile_4 = in_tile[4].channel(q);
-                        ncnn::Mat in_tile_5 = in_tile[5].channel(q);
-                        ncnn::Mat in_tile_6 = in_tile[6].channel(q);
-                        ncnn::Mat in_tile_7 = in_tile[7].channel(q);
-
-                        for (int i = 0; i < in_tile[0].h; i++)
-                        {
-                            const float* outptr0 = in_tile_0.row(i);
-                            float* outptr1 = in_tile_1.row(in_tile[0].h - 1 - i);
-                            float* outptr2 = in_tile_2.row(i) + in_tile[0].w - 1;
-                            float* outptr3 = in_tile_3.row(in_tile[0].h - 1 - i) + in_tile[0].w - 1;
-
-                            for (int j = 0; j < in_tile[0].w; j++)
-                            {
-                                float* outptr4 = in_tile_4.row(j) + i;
-                                float* outptr5 = in_tile_5.row(in_tile[0].w - 1 - j) + i;
-                                float* outptr6 = in_tile_6.row(j) + in_tile[0].h - 1 - i;
-                                float* outptr7 = in_tile_7.row(in_tile[0].w - 1 - j) + in_tile[0].h - 1 - i;
-
-                                float v = *outptr0++;
-
-                                *outptr1++ = v;
-                                *outptr2-- = v;
-                                *outptr3-- = v;
-                                *outptr4 = v;
-                                *outptr5 = v;
-                                *outptr6 = v;
-                                *outptr7 = v;
-                            }
-                        }
-                    }
-                }
-
-                // realcugan
-                ncnn::Mat out_tile[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile[ti]);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, ti, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    ex.extract("out0", out_tile[ti]);
-                }
-
-                ncnn::Mat out_alpha_tile;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile = in_alpha_tile;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                }
-
-                // postproc and merge alpha
-                {
-                    out.create(tile_w_nopad * scale, tile_h_nopad * scale, channels);
-                    if (scale == 4)
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            const ncnn::Mat out_tile_0 = out_tile[0].channel(q);
-                            const ncnn::Mat out_tile_1 = out_tile[1].channel(q);
-                            const ncnn::Mat out_tile_2 = out_tile[2].channel(q);
-                            const ncnn::Mat out_tile_3 = out_tile[3].channel(q);
-                            const ncnn::Mat out_tile_4 = out_tile[4].channel(q);
-                            const ncnn::Mat out_tile_5 = out_tile[5].channel(q);
-                            const ncnn::Mat out_tile_6 = out_tile[6].channel(q);
-                            const ncnn::Mat out_tile_7 = out_tile[7].channel(q);
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* inptr = in_tile[0].channel(q).row(prepadding + i / 4) + prepadding;
-                                const float* ptr0 = out_tile_0.row(i);
-                                const float* ptr1 = out_tile_1.row(out_tile[0].h - 1 - i);
-                                const float* ptr2 = out_tile_2.row(i) + out_tile[0].w - 1;
-                                const float* ptr3 = out_tile_3.row(out_tile[0].h - 1 - i) + out_tile[0].w - 1;
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    const float* ptr4 = out_tile_4.row(j) + i;
-                                    const float* ptr5 = out_tile_5.row(out_tile[0].w - 1 - j) + i;
-                                    const float* ptr6 = out_tile_6.row(j) + out_tile[0].h - 1 - i;
-                                    const float* ptr7 = out_tile_7.row(out_tile[0].w - 1 - j) + out_tile[0].h - 1 - i;
-
-                                    float v = (*ptr0++ + *ptr1++ + *ptr2-- + *ptr3-- + *ptr4 + *ptr5 + *ptr6 + *ptr7) / 8;
-
-                                    // 与 GPU 的 4x postproc 同式：残差在归一化域相加后再反归一化。
-                                    // 原式 denorm_out(v) + inptr*255 在 pro 权重上是错的（inptr 已是归一化值）
-                                    *outptr++ = denorm_out(v + inptr[j / 4]) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            const ncnn::Mat out_tile_0 = out_tile[0].channel(q);
-                            const ncnn::Mat out_tile_1 = out_tile[1].channel(q);
-                            const ncnn::Mat out_tile_2 = out_tile[2].channel(q);
-                            const ncnn::Mat out_tile_3 = out_tile[3].channel(q);
-                            const ncnn::Mat out_tile_4 = out_tile[4].channel(q);
-                            const ncnn::Mat out_tile_5 = out_tile[5].channel(q);
-                            const ncnn::Mat out_tile_6 = out_tile[6].channel(q);
-                            const ncnn::Mat out_tile_7 = out_tile[7].channel(q);
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* ptr0 = out_tile_0.row(i);
-                                const float* ptr1 = out_tile_1.row(out_tile[0].h - 1 - i);
-                                const float* ptr2 = out_tile_2.row(i) + out_tile[0].w - 1;
-                                const float* ptr3 = out_tile_3.row(out_tile[0].h - 1 - i) + out_tile[0].w - 1;
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    const float* ptr4 = out_tile_4.row(j) + i;
-                                    const float* ptr5 = out_tile_5.row(out_tile[0].w - 1 - j) + i;
-                                    const float* ptr6 = out_tile_6.row(j) + out_tile[0].h - 1 - i;
-                                    const float* ptr7 = out_tile_7.row(out_tile[0].w - 1 - j) + out_tile[0].h - 1 - i;
-
-                                    float v = (*ptr0++ + *ptr1++ + *ptr2-- + *ptr3-- + *ptr4 + *ptr5 + *ptr6 + *ptr7) / 8;
-
-                                    *outptr++ = denorm_out(v) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        memcpy(out.channel_range(3, 1), out_alpha_tile, out_alpha_tile.total() * sizeof(float));
-                    }
-                }
-            }
-            else
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile;
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile.create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr = in_tile.channel(q);
-
-                        for (int i = 0; i < in.w * in.h; i++)
-                        {
-                            *outptr++ = norm_in(*ptr++);
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile, in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile = in_tile_padded;
-                }
-
-                // realcugan
-                ncnn::Mat out_tile;
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    ex.extract("out0", out_tile);
-                }
-
-                ncnn::Mat out_alpha_tile;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile = in_alpha_tile;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile, out_alpha_tile, opt);
-                    }
-                }
-
-                // postproc and merge alpha
-                {
-                    out.create(tile_w_nopad * scale, tile_h_nopad * scale, channels);
-                    if (scale == 4)
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* inptr = in_tile.channel(q).row(prepadding + i / 4) + prepadding;
-                                const float* ptr = out_tile.channel(q).row(i);
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    // 同上（非 TTA 路径）：残差在归一化域相加后再反归一化
-                                    *outptr++ = denorm_out(*ptr++ + inptr[j / 4]) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int q = 0; q < 3; q++)
-                        {
-                            float* outptr = out.channel(q);
-
-                            for (int i = 0; i < out.h; i++)
-                            {
-                                const float* ptr = out_tile.channel(q).row(i);
-
-                                for (int j = 0; j < out.w; j++)
-                                {
-                                    *outptr++ = denorm_out(*ptr++) + 0.5f;
-                                }
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        memcpy(out.channel_range(3, 1), out_alpha_tile, out_alpha_tile.total() * sizeof(float));
-                    }
-                }
-            }
-
-            {
-                if (channels == 3)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGB, w * scale * channels);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGB, w * scale * channels);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGBA, w * scale * channels);
-#else
-                    out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels + xi * scale * TILE_SIZE_X * channels, ncnn::Mat::PIXEL_RGBA, w * scale * channels);
-#endif
-                }
-            }
-        }
-    }
-
-    return 0;
+            ex.extract("out0", out_tile);
+        });
 }
-
 int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::Mat> > feats(names.size());
-    for (int yi = 0; yi < ytiles; yi++)
+    const int blocks = iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::Mat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = ytiles * xtiles * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     // global average
     std::vector<ncnn::Mat> avgfeats(names.size());
@@ -3487,329 +1000,71 @@ int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vect
         }
     }
 
-    for (int yi = 0; yi < ytiles; yi++)
+    iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }
 
 int RealCUGAN::process_cpu_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
+    ncnn::Mat dummy;
+    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    sc.write_output = false;
+    sc.tile_size = 32;
+    sc.tile_step = 3;
 
-    const int TILE_SIZE_X = 32;
-    const int TILE_SIZE_Y = 32;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int prepadding_bottom = prepadding;
-        if (scale == 1 || scale == 3)
+    return iu::skeleton_cpu(
+        sc, inimage, dummy,
+        [this, &names, &outnames, &cache](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
-            prepadding_bottom += (tile_h_nopad + 3) / 4 * 4 - tile_h_nopad;
-        }
-        if (scale == 2 || scale == 4)
-        {
-            prepadding_bottom += (tile_h_nopad + 1) / 2 * 2 - tile_h_nopad;
-        }
+            (void)out_tile;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("in0", in_tile);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale == 1 || scale == 3)
+            for (size_t i = 0; i < names.size(); i++)
             {
-                prepadding_right += (tile_w_nopad + 3) / 4 * 4 - tile_w_nopad;
-            }
-            if (scale == 2 || scale == 4)
-            {
-                prepadding_right += (tile_w_nopad + 1) / 2 * 2 - tile_w_nopad;
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                ex.input(names[i].c_str(), feat);
             }
 
-            int in_tile_x0 = std::max(xi * TILE_SIZE_X - prepadding, 0);
-            int in_tile_x1 = std::min((xi + 1) * TILE_SIZE_X + prepadding_right, w);
-
-            // crop tile
-            ncnn::Mat in;
+            for (size_t i = 0; i < outnames.size(); i++)
             {
-                if (channels == 3)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
-                if (channels == 4)
-                {
-#if _WIN32
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#else
-                    in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, in_tile_x1 - in_tile_x0, in_tile_y1 - in_tile_y0);
-#endif
-                }
+                ncnn::Mat feat;
+                ex.extract(outnames[i].c_str(), feat);
+                cache.save(yi, xi, ti, outnames[i], feat);
             }
-
-            ncnn::Mat out;
-
-            if (tta_mode)
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile[8];
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile[0].create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr0 = in_tile[0].channel(q);
-
-                        for (int i = 0; i < in.h; i++)
-                        {
-                            for (int j = 0; j < in.w; j++)
-                            {
-                                *outptr0++ = norm_in(*ptr++);
-                            }
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile[0], in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile[0] = in_tile_padded;
-                }
-
-                // the other 7 directions
-                {
-                    in_tile[1].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[2].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[3].create(in_tile[0].w, in_tile[0].h, 3);
-                    in_tile[4].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[5].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[6].create(in_tile[0].h, in_tile[0].w, 3);
-                    in_tile[7].create(in_tile[0].h, in_tile[0].w, 3);
-
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const ncnn::Mat in_tile_0 = in_tile[0].channel(q);
-                        ncnn::Mat in_tile_1 = in_tile[1].channel(q);
-                        ncnn::Mat in_tile_2 = in_tile[2].channel(q);
-                        ncnn::Mat in_tile_3 = in_tile[3].channel(q);
-                        ncnn::Mat in_tile_4 = in_tile[4].channel(q);
-                        ncnn::Mat in_tile_5 = in_tile[5].channel(q);
-                        ncnn::Mat in_tile_6 = in_tile[6].channel(q);
-                        ncnn::Mat in_tile_7 = in_tile[7].channel(q);
-
-                        for (int i = 0; i < in_tile[0].h; i++)
-                        {
-                            const float* outptr0 = in_tile_0.row(i);
-                            float* outptr1 = in_tile_1.row(in_tile[0].h - 1 - i);
-                            float* outptr2 = in_tile_2.row(i) + in_tile[0].w - 1;
-                            float* outptr3 = in_tile_3.row(in_tile[0].h - 1 - i) + in_tile[0].w - 1;
-
-                            for (int j = 0; j < in_tile[0].w; j++)
-                            {
-                                float* outptr4 = in_tile_4.row(j) + i;
-                                float* outptr5 = in_tile_5.row(in_tile[0].w - 1 - j) + i;
-                                float* outptr6 = in_tile_6.row(j) + in_tile[0].h - 1 - i;
-                                float* outptr7 = in_tile_7.row(in_tile[0].w - 1 - j) + in_tile[0].h - 1 - i;
-
-                                float v = *outptr0++;
-
-                                *outptr1++ = v;
-                                *outptr2-- = v;
-                                *outptr3-- = v;
-                                *outptr4 = v;
-                                *outptr5 = v;
-                                *outptr6 = v;
-                                *outptr7 = v;
-                            }
-                        }
-                    }
-                }
-
-                // realcugan
-                ncnn::Mat out_tile[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile[ti]);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, ti, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        ex.extract(outnames[i].c_str(), feat);
-
-                        cache.save(yi, xi, ti, outnames[i], feat);
-                    }
-                }
-            }
-            else
-            {
-                // split alpha and preproc
-                ncnn::Mat in_tile;
-                ncnn::Mat in_alpha_tile;
-                {
-                    in_tile.create(in.w, in.h, 3);
-                    for (int q = 0; q < 3; q++)
-                    {
-                        const float* ptr = in.channel(q);
-                        float* outptr = in_tile.channel(q);
-
-                        for (int i = 0; i < in.w * in.h; i++)
-                        {
-                            *outptr++ = norm_in(*ptr++);
-                        }
-                    }
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile = in.channel_range(3, 1).clone();
-                    }
-                }
-
-                // border padding
-                {
-                    int pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                    int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                    int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                    int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                    ncnn::Mat in_tile_padded;
-                    ncnn::copy_make_border(in_tile, in_tile_padded, pad_top, pad_bottom, pad_left, pad_right, 2, 0.f, net.opt);
-                    in_tile = in_tile_padded;
-                }
-
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.input("in0", in_tile);
-
-                    for (size_t i = 0; i < names.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        ex.input(names[i].c_str(), feat);
-                    }
-
-                    for (size_t i = 0; i < outnames.size(); i++)
-                    {
-                        ncnn::Mat feat;
-                        ex.extract(outnames[i].c_str(), feat);
-
-                        cache.save(yi, xi, 0, outnames[i], feat);
-                    }
-                }
-            }
-        }
-    }
-
-    return 0;
+        });
 }
-
 int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = 32;
-    const int TILE_SIZE_Y = 32;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::Mat> > feats(names.size());
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    const int blocks = iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::Mat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = (ytiles / 3) * (xtiles / 3) * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     // global average
     std::vector<ncnn::Mat> avgfeats(names.size());
@@ -3842,44 +1097,24 @@ int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, cons
         }
     }
 
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 2, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }

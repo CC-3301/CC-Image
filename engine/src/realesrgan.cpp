@@ -202,463 +202,106 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
     if (!net.vulkan_device())
         return process_cpu(inimage, outimage);
 
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    ncnn::VkAllocator* blob_vkallocator = net.vulkan_device()->acquire_blob_allocator();
-    ncnn::VkAllocator* staging_vkallocator = net.vulkan_device()->acquire_staging_allocator();
+    const ncnn::VulkanDevice* vkdev = net.vulkan_device();
+    ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
+    ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
 
     ncnn::Option opt = net.opt;
     opt.blob_vkallocator = blob_vkallocator;
     opt.workspace_vkallocator = blob_vkallocator;
     opt.staging_vkallocator = staging_vkallocator;
 
-    // each tile 100x100
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    const size_t in_out_tile_elemsize = opt.use_fp16_storage ? 2u : 4u;
-
-    //#pragma omp parallel for num_threads(2)
-    for (int yi = 0; yi < ytiles; yi++)
-    {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
-
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding, h);
-
-        // use_int8_storage 恒为 false（见构造函数）：int8 分支与 #if _WIN32 两侧同文的重复都已清掉
-        ncnn::Mat in;
-        if (channels == 3)
+    int ret = iu::skeleton_gpu(
+        vkdev, net, cfg, tta_mode,
+        iu::PrepadRule::None, realesrgan_preproc, realesrgan_postproc, iu::PostprocLayout::Realesrgan,
+        bicubic_2x, bicubic_3x, bicubic_4x,
+        cfg.tilesize, 1, true, opt, inimage, outimage,
+        [this](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
+               const ncnn::Option& opt, ncnn::VkAllocator* blob, ncnn::VkAllocator* staging,
+               int ti, int yi, int xi)
         {
-            in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGB, w, (in_tile_y1 - in_tile_y0));
-        }
-        if (channels == 4)
-        {
-            in = ncnn::Mat::from_pixels(pixeldata + in_tile_y0 * w * channels, ncnn::Mat::PIXEL_RGBA, w, (in_tile_y1 - in_tile_y0));
-        }
-
-        ncnn::VkCompute cmd(net.vulkan_device());
-
-        // upload
-        ncnn::VkMat in_gpu;
-        {
-            cmd.record_clone(in, in_gpu, opt);
-
-            if (xtiles > 1)
-            {
-                cmd.submit_and_wait();
-                cmd.reset();
-            }
-        }
-
-        int out_tile_y0 = std::max(yi * TILE_SIZE_Y, 0);
-        int out_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h);
-
-        ncnn::VkMat out_gpu;
-        out_gpu.create(w * scale, (out_tile_y1 - out_tile_y0) * scale, channels, (size_t)4u, 1, blob_vkallocator);
-
-        for (int xi = 0; xi < xtiles; xi++)
-        {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
+            (void)opt;
+            (void)ti;
+            (void)yi;
+            (void)xi;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(blob);
+            ex.set_workspace_vkallocator(blob);
+            ex.set_staging_vkallocator(staging);
+            ex.input("data", in_tile);
+            ex.extract("output", out_tile, cmd);
             if (tta_mode)
             {
-                // preproc
-                ncnn::VkMat in_tile_gpu[8];
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding;
-
-                    in_tile_gpu[0].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[1].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[2].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[3].create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[4].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[5].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[6].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-                    in_tile_gpu[7].create(tile_y1 - tile_y0, tile_x1 - tile_x0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu[0];
-                    bindings[2] = in_tile_gpu[1];
-                    bindings[3] = in_tile_gpu[2];
-                    bindings[4] = in_tile_gpu[3];
-                    bindings[5] = in_tile_gpu[4];
-                    bindings[6] = in_tile_gpu[5];
-                    bindings[7] = in_tile_gpu[6];
-                    bindings[8] = in_tile_gpu[7];
-                    bindings[9] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu[0].w;
-                    constants[4].i = in_tile_gpu[0].h;
-                    constants[5].i = in_tile_gpu[0].cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu[0].w;
-                    dispatcher.h = in_tile_gpu[0].h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realesrgan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realesrgan
-                ncnn::VkMat out_tile_gpu[8];
-                for (int ti = 0; ti < 8; ti++)
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(blob_vkallocator);
-                    ex.set_workspace_vkallocator(blob_vkallocator);
-                    ex.set_staging_vkallocator(staging_vkallocator);
-
-                    ex.input("data", in_tile_gpu[ti]);
-
-                    ex.extract("output", out_tile_gpu[ti], cmd);
-
-                    {
-                        cmd.submit_and_wait();
-                        cmd.reset();
-                    }
-                }
-
-                ncnn::VkMat out_alpha_tile_gpu;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile_gpu = in_alpha_tile_gpu;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                }
-
-                // postproc
-                {
-                    std::vector<ncnn::VkMat> bindings(10);
-                    bindings[0] = out_tile_gpu[0];
-                    bindings[1] = out_tile_gpu[1];
-                    bindings[2] = out_tile_gpu[2];
-                    bindings[3] = out_tile_gpu[3];
-                    bindings[4] = out_tile_gpu[4];
-                    bindings[5] = out_tile_gpu[5];
-                    bindings[6] = out_tile_gpu[6];
-                    bindings[7] = out_tile_gpu[7];
-                    bindings[8] = out_alpha_tile_gpu;
-                    bindings[9] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = out_tile_gpu[0].w;
-                    constants[1].i = out_tile_gpu[0].h;
-                    constants[2].i = out_tile_gpu[0].cstep;
-                    constants[3].i = out_gpu.w;
-                    constants[4].i = out_gpu.h;
-                    constants[5].i = out_gpu.cstep;
-                    constants[6].i = xi * TILE_SIZE_X * scale;
-                    constants[7].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[8].i = prepadding * scale;
-                    constants[9].i = prepadding * scale;
-                    constants[10].i = channels;
-                    constants[11].i = out_alpha_tile_gpu.w;
-                    constants[12].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realesrgan_postproc, bindings, constants, dispatcher);
-                }
-            }
-            else
-            {
-                // preproc
-                ncnn::VkMat in_tile_gpu;
-                ncnn::VkMat in_alpha_tile_gpu;
-                {
-                    // crop tile
-                    int tile_x0 = xi * TILE_SIZE_X - prepadding;
-                    int tile_x1 = std::min((xi + 1) * TILE_SIZE_X, w) + prepadding;
-                    int tile_y0 = yi * TILE_SIZE_Y - prepadding;
-                    int tile_y1 = std::min((yi + 1) * TILE_SIZE_Y, h) + prepadding;
-
-                    in_tile_gpu.create(tile_x1 - tile_x0, tile_y1 - tile_y0, 3, in_out_tile_elemsize, 1, blob_vkallocator);
-
-                    if (channels == 4)
-                    {
-                        in_alpha_tile_gpu.create(tile_w_nopad, tile_h_nopad, 1, in_out_tile_elemsize, 1, blob_vkallocator);
-                    }
-
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = in_gpu;
-                    bindings[1] = in_tile_gpu;
-                    bindings[2] = in_alpha_tile_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = in_gpu.w;
-                    constants[1].i = in_gpu.h;
-                    constants[2].i = in_gpu.cstep;
-                    constants[3].i = in_tile_gpu.w;
-                    constants[4].i = in_tile_gpu.h;
-                    constants[5].i = in_tile_gpu.cstep;
-                    constants[6].i = prepadding;
-                    constants[7].i = prepadding;
-                    constants[8].i = xi * TILE_SIZE_X;
-                    constants[9].i = std::min(yi * TILE_SIZE_Y, prepadding);
-                    constants[10].i = channels;
-                    constants[11].i = in_alpha_tile_gpu.w;
-                    constants[12].i = in_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = in_tile_gpu.w;
-                    dispatcher.h = in_tile_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realesrgan_preproc, bindings, constants, dispatcher);
-                }
-
-                // realesrgan
-                ncnn::VkMat out_tile_gpu;
-                {
-                    ncnn::Extractor ex = net.create_extractor();
-
-                    ex.set_blob_vkallocator(blob_vkallocator);
-                    ex.set_workspace_vkallocator(blob_vkallocator);
-                    ex.set_staging_vkallocator(staging_vkallocator);
-
-                    ex.input("data", in_tile_gpu);
-
-                    ex.extract("output", out_tile_gpu, cmd);
-                }
-
-                ncnn::VkMat out_alpha_tile_gpu;
-                if (channels == 4)
-                {
-                    if (scale == 1)
-                    {
-                        out_alpha_tile_gpu = in_alpha_tile_gpu;
-                    }
-                    if (scale == 2)
-                    {
-                        bicubic_2x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 3)
-                    {
-                        bicubic_3x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                    if (scale == 4)
-                    {
-                        bicubic_4x->forward(in_alpha_tile_gpu, out_alpha_tile_gpu, cmd, opt);
-                    }
-                }
-
-                // postproc
-                {
-                    std::vector<ncnn::VkMat> bindings(3);
-                    bindings[0] = out_tile_gpu;
-                    bindings[1] = out_alpha_tile_gpu;
-                    bindings[2] = out_gpu;
-
-                    std::vector<ncnn::vk_constant_type> constants(13);
-                    constants[0].i = out_tile_gpu.w;
-                    constants[1].i = out_tile_gpu.h;
-                    constants[2].i = out_tile_gpu.cstep;
-                    constants[3].i = out_gpu.w;
-                    constants[4].i = out_gpu.h;
-                    constants[5].i = out_gpu.cstep;
-                    constants[6].i = xi * TILE_SIZE_X * scale;
-                    constants[7].i = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    constants[8].i = prepadding * scale;
-                    constants[9].i = prepadding * scale;
-                    constants[10].i = channels;
-                    constants[11].i = out_alpha_tile_gpu.w;
-                    constants[12].i = out_alpha_tile_gpu.h;
-
-                    ncnn::VkMat dispatcher;
-                    dispatcher.w = std::min(TILE_SIZE_X * scale, out_gpu.w - xi * TILE_SIZE_X * scale);
-                    dispatcher.h = out_gpu.h;
-                    dispatcher.c = channels;
-
-                    cmd.record_pipeline(realesrgan_postproc, bindings, constants, dispatcher);
-                }
-            }
-
-            if (xtiles > 1)
-            {
                 cmd.submit_and_wait();
                 cmd.reset();
             }
-        }
+        });
 
-        // download
-        {
-            ncnn::Mat out;
+    vkdev->reclaim_blob_allocator(blob_vkallocator);
+    vkdev->reclaim_staging_allocator(staging_vkallocator);
 
-            cmd.record_clone(out_gpu, out, opt);
-
-            cmd.submit_and_wait();
-
-            if (channels == 3)
-            {
-                out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGB);
-            }
-            if (channels == 4)
-            {
-                out.to_pixels((unsigned char*)outimage.data + yi * scale * TILE_SIZE_Y * w * scale * channels, ncnn::Mat::PIXEL_RGBA);
-            }
-        }
-    }
-
-    net.vulkan_device()->reclaim_blob_allocator(blob_vkallocator);
-    net.vulkan_device()->reclaim_staging_allocator(staging_vkallocator);
-
-    return 0;
+    return ret;
 }
 
-// 适配：新增 CPU 路径（官方实现仅 GPU），结构镜像 waifu2x.cpp 的 process_cpu
 int RealESRGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
-    const int w = inimage.w;
-    const int h = inimage.h;
-    const int channels = inimage.elempack;
+    iu::CpuSkeletonConfig sc;
+    sc.cfg = &cfg;
+    sc.net = &net;
+    sc.tta_mode = false;
+    sc.prepad_rule = iu::PrepadRule::ScaleRound;
+    sc.cpu_norm_mode = iu::CpuNormMode::ByteReinterpret;
+    sc.alpha_from_nopad = false;
+    sc.border_type = ncnn::BORDER_REPLICATE;
+    sc.scale4_residual = false;
+    sc.merge_alpha = false;
+    sc.write_output = true;
+    sc.early_out = false;
+    sc.tile_size = 0;
+    sc.tile_step = 1;
+    sc.bicubic_2x = nullptr;
+    sc.bicubic_3x = nullptr;
+    sc.bicubic_4x = nullptr;
 
-    const int TILE_SIZE_X = tilesize;
-    const int TILE_SIZE_Y = tilesize;
-
-    ncnn::Option opt = net.opt;
-
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
-
-    for (int yi = 0; yi < ytiles; yi++)
+    // CPU 路径的 alpha 由引擎侧 bicubic 合并另行处理；这里只写 RGB
+    auto postproc = [](const ncnn::Mat& out_f32, ncnn::Mat& outimage, const iu::CpuTileContext& ctx)
     {
-        const int tile_h_nopad = std::min((yi + 1) * TILE_SIZE_Y, h) - yi * TILE_SIZE_Y;
+        const int out_x0 = ctx.pad_left * ctx.scale;
+        const int out_y0 = ctx.pad_top * ctx.scale;
+        const int out_w = ctx.tile_w_nopad * ctx.scale;
+        const int out_h = ctx.tile_h_nopad * ctx.scale;
 
-        int prepadding_bottom = prepadding;
-        if (scale != 1)
-            prepadding_bottom += (tile_h_nopad + (scale - 1)) / scale * scale - tile_h_nopad;
+        std::vector<unsigned char> full((size_t)out_f32.w * out_f32.h * 3);
+        out_f32.to_pixels(full.data(), ncnn::Mat::PIXEL_RGB);
 
-        int in_tile_y0 = std::max(yi * TILE_SIZE_Y - prepadding, 0);
-        int in_tile_y1 = std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom, h);
-
-        for (int xi = 0; xi < xtiles; xi++)
+        for (int q = 0; q < ctx.channels; q++)
         {
-            const int tile_w_nopad = std::min((xi + 1) * TILE_SIZE_X, w) - xi * TILE_SIZE_X;
-
-            int prepadding_right = prepadding;
-            if (scale != 1)
-                prepadding_right += (tile_w_nopad + (scale - 1)) / scale * scale - tile_w_nopad;
-
-            int in_tile_x0 = std::max(xi * TILE_SIZE_X - prepadding, 0);
-            int in_tile_x1 = std::min((xi + 1) * TILE_SIZE_X + prepadding_right, w);
-
-            const int tile_w = in_tile_x1 - in_tile_x0;
-            const int tile_h = in_tile_y1 - in_tile_y0;
-
-            // crop tile（RGB 原生）
-            ncnn::Mat in;
-            if (channels == 3)
-                in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGB, w, h, in_tile_x0, in_tile_y0, tile_w, tile_h);
-            if (channels == 4)
-                in = ncnn::Mat::from_pixels_roi(pixeldata, ncnn::Mat::PIXEL_RGBA, w, h, in_tile_x0, in_tile_y0, tile_w, tile_h);
-
-            // 归一化到 fp32
-            ncnn::Mat in_f32;
-            in_f32.create(tile_w, tile_h, 3);
-            for (int q = 0; q < 3; q++)
+            unsigned char* uptr = (unsigned char*)outimage.data
+                + (size_t)(ctx.yi * ctx.tile_size * ctx.scale) * ctx.w * ctx.scale * ctx.channels
+                + (size_t)(ctx.xi * ctx.tile_size * ctx.scale) * ctx.channels + q;
+            for (int i = 0; i < out_h; i++)
             {
-                const unsigned char* iptr = in.channel(q);
-                float* optr = in_f32.channel(q);
-                for (int i = 0; i < tile_w * tile_h; i++)
-                    optr[i] = iptr[i] / 255.f;
-            }
-
-            // 边界 padding（replicate）
-            int pad_top, pad_bottom, pad_left, pad_right;
-            {
-                pad_top = std::max(prepadding - yi * TILE_SIZE_Y, 0);
-                int pad_bottom = std::max(std::min((yi + 1) * TILE_SIZE_Y + prepadding_bottom - h, prepadding_bottom), 0);
-                int pad_left = std::max(prepadding - xi * TILE_SIZE_X, 0);
-                int pad_right = std::max(std::min((xi + 1) * TILE_SIZE_X + prepadding_right - w, prepadding_right), 0);
-
-                ncnn::Mat in_padded;
-                ncnn::copy_make_border(in_f32, in_padded, pad_top, pad_bottom, pad_left, pad_right, ncnn::BORDER_REPLICATE, 0.f, opt);
-                in_f32 = in_padded;
-            }
-
-            // 推理（CPU extractor）
-            ncnn::Mat out_f32;
-            {
-                ncnn::Extractor ex = net.create_extractor();
-                ex.input("data", in_f32);
-                ex.extract("output", out_f32);
-            }
-
-            // 反归一化 + 写回：to_pixels 自动处理 elempack；再裁掉 prepad 边缘（GPU 版由 postproc shader 裁剪）
-            const int out_x0 = pad_left * scale;
-            const int out_y0 = pad_top * scale;
-            const int out_w = tile_w_nopad * scale;
-            const int out_h = tile_h_nopad * scale;
-
-            std::vector<unsigned char> full((size_t)out_f32.w * out_f32.h * 3);
-            out_f32.to_pixels(full.data(), ncnn::Mat::PIXEL_RGB);
-
-            for (int q = 0; q < channels; q++)
-            {
-                unsigned char* uptr = (unsigned char*)outimage.data
-                    + (size_t)(yi * TILE_SIZE_Y * scale) * w * scale * channels
-                    + (size_t)(xi * TILE_SIZE_X * scale) * channels + q;
-                for (int i = 0; i < out_h; i++)
+                for (int j = 0; j < out_w; j++)
                 {
-                    for (int j = 0; j < out_w; j++)
-                    {
-                        // full 只有 RGB 三通道（CPU 路径的 alpha 由引擎侧的 bicubic 合并另行处理），
-                        // 故 q>=3 时不能读 full[..*3+3]（那是下一个像素的 R，末像素还会越界 1 字节）
-                        const size_t si = (size_t)(out_y0 + i) * out_f32.w * 3 + (size_t)(out_x0 + j) * 3;
-                        uptr[(size_t)i * w * scale * channels + (size_t)j * channels] =
-                            full[si + (q < 3 ? q : 2)];
-                    }
+                    // full 只有 RGB 三通道，故 q>=3 时不能读 full[..*3+3]
+                    const size_t si = (size_t)(out_y0 + i) * out_f32.w * 3 + (size_t)(out_x0 + j) * 3;
+                    uptr[(size_t)i * ctx.w * ctx.scale * ctx.channels + (size_t)j * ctx.channels] =
+                        full[si + (q < 3 ? q : 2)];
                 }
             }
         }
-    }
+    };
 
-    return 0;
+    return iu::skeleton_cpu(
+        sc, inimage, outimage,
+        [this](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
+        {
+            (void)ti;
+            (void)yi;
+            (void)xi;
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("data", in_tile);
+            ex.extract("output", out_tile);
+        },
+        postproc);
 }
