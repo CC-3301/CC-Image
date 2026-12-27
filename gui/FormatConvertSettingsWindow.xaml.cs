@@ -3,7 +3,7 @@ using System.Windows.Controls;
 
 namespace ImageUpscaleGui;
 
-// 格式转换设置：主窗口「设置…」打开的模态窗口；点「确定」才把改动写回 Result，取消/关窗丢弃
+// 格式转换设置：主窗口「设置」打开的模态窗口；点「确定」才把改动写回 Result，取消/关窗丢弃
 public class FormatConvertSettings
 {
     public string TargetFormat = "jpg"; // jpg | png | webp

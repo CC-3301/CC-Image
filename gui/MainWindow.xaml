@@ -162,7 +162,7 @@
             <StackPanel Orientation="Horizontal">
                 <CheckBox x:Name="ConvertOnlyCheck" Content="只转换不超分"
                           VerticalAlignment="Center" Checked="OnConvertOnlyChanged" Unchecked="OnConvertOnlyChanged"/>
-                <Button x:Name="ConvertSettingsButton" Content="设置…" Margin="8,0,0,0"
+                <Button x:Name="ConvertSettingsButton" Content="设置" Margin="8,0,0,0"
                         Padding="10,0" Height="26" Click="OnConvertSettings"/>
             </StackPanel>
         </GroupBox>
