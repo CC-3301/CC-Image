@@ -279,7 +279,7 @@ static std::string json_escape(const std::string& s)
     return out;
 }
 
-// 一个模型一行 JSON（含结尾 '\n'），字段与 ModelInfo 对应；键名与 GUI 的 ModelEntry 字段同名
+// 一个模型一行 JSON（含结尾 '\n'），只输出 GUI 所需字段；键名与 GUI 的 ModelEntry 字段同名
 static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
 {
     if (!cb)
@@ -318,9 +318,7 @@ static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
         first = false;
         s += "\"" + std::to_string(kv.first) + "\":\"" + json_escape(kv.second) + "\"";
     }
-    s += "},\"pro\":";
-    s += mi.pro ? "true" : "false";
-    s += "}\n";
+    s += "}}\n";
     cb(s.c_str(), user);
 }
 
