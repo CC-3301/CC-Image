@@ -29,6 +29,9 @@ bld-asan/
 gui/bin/
 gui/obj/
 
+# 实施工作树（本机）
+.worktrees/
+
 # 打包产物
 dist/
 
