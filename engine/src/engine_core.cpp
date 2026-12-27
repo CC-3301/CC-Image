@@ -750,11 +750,9 @@ static bool resolve_model_files(const std::wstring& models_dir, const ModelInfo&
     return true;
 }
 
-// 产物名的命名段（工单 02 命名规则 / 工单 39 逐文件档位 / 工单 50 无后缀）
-// 工单 61：跑前守卫与 run_files 共用同一份，不再逐个位置传参
-// 工单 65：构造一律具名赋值，不依赖字段顺序
-// 工单 71：`ext` 字段已删 —— 输出扩展名改为**逐文件**参数（`--format same` 时跟随每个输入自己的扩展名），
-// 不再是整批一个值，故不进命名段
+// 产物名的命名段：模型显示名、降噪段、倍率/尺寸段
+// 跑前守卫与 run_files 共用同一份计划；构造一律具名赋值，不依赖字段顺序
+// 输出扩展名是逐文件参数（--format same 时跟随每个输入自己的扩展名），不进命名段
 struct NamingSegments
 {
     std::wstring display;     // 模型显示名（产物名的 -(<display>) 段）
