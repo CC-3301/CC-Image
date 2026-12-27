@@ -29,6 +29,7 @@
 #include "stb_image_write.h"
 #include "stb_image_resize2.h"
 #include "webp_image.h"
+#include "jpeg_image.h"
 
 // ncnn
 #include "cpu.h"
@@ -113,6 +114,11 @@ static void print_usage()
     log_out("                       before the rename (skipped when the output overwrites the input)\n");
     log_out("  --sequence           name the products 001, 002, ... in each folder's natural order\n");
     log_out("                       (3-digit padding, more digits past 999; source names never change)\n");
+    log_out("  --convert-only       convert only: decode and re-encode to -f format without upscaling\n");
+    log_out("                       (no model/size/denoise needed; suffix segment is fixed to -conv)\n");
+    log_out("  --subsampling c      JPG chroma subsampling for --convert-only: 420 (default)/422/444\n");
+    log_out("  --png-alpha mode     PNG alpha for --convert-only: keep (default)/white\n");
+    log_out("  --webp-lossless      WebP lossless encoding for --convert-only (ignores -q)\n");
     log_out("  -v                   verbose output\n");
     log_out("  -h                   show this help\n");
 }
@@ -711,6 +717,10 @@ struct RunOptions
     bool delete_input = false; // 写成完整 tmp 后、改名成目标前删除（源与目标同路径时跳过）
     bool format_same = false;  // 工单 71：输出格式跟随每个输入自己的格式（扩展名保留输入拼写）
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的 001/002/…
+    bool convert_only = false; // 只转换不超分：跳模型/尺寸/降噪，只做解码 → 目标格式重编码
+    int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
+    bool png_keep_alpha = true; // 转换模式 PNG 是否保留透明通道（关 = 铺白底）
+    bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略质量）
 };
 
 // 工单 69/68：路径比较的公共口径（lessons §3.13）—— 先 weakly_canonical，把「输入写 A.PNG、
@@ -868,8 +878,16 @@ static bool collision_guard_enabled(bool sequence, bool delete_input)
 // stem 是产物名主干：序列化重命名时是编号（单文件恒为 001），否则是源文件名
 static path_t single_file_outpath(const std::filesystem::path& in, const std::wstring& stem,
                                   const NamingSegments& naming, const std::wstring& file_denoise_seg,
-                                  const path_t& file_ext, bool direct_resize, SuffixMode suffix)
+                                  const path_t& file_ext, bool direct_resize, SuffixMode suffix,
+                                  bool convert_only)
 {
+    if (convert_only)
+    {
+        // 转换模式：段固定为 -conv，无模型/倍率/档位
+        if (!suffix_puts_segment_in_name(suffix))
+            return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"." + file_ext));
+        return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"-conv." + file_ext));
+    }
     if (!suffix_puts_segment_in_name(suffix))
         return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"." + file_ext));
     if (direct_resize)
@@ -922,8 +940,15 @@ static OutputFormat output_format_of(const path_t& inpath, bool format_same, con
 // 公式手抄两份时“只改一处”就是静默错名
 static path_t dir_product_path(const path_t& out_base, const NamingSegments& naming,
                                const std::wstring& file_denoise_seg, const path_t& file_ext,
-                               bool direct_resize, SuffixMode suffix)
+                               bool direct_resize, SuffixMode suffix, bool convert_only)
 {
+    if (convert_only)
+    {
+        // 转换模式：段固定为 -conv；开（两者）/开（文件夹）文件名干净，开（文件）文件名带 -conv
+        if (suffix == SUFFIX_FILE)
+            return out_base + L"-conv." + file_ext;
+        return out_base + L"." + file_ext;
+    }
     if (suffix_uses_folder(suffix))
         return out_base + file_denoise_seg + L"." + file_ext;
     if (suffix == SUFFIX_FILE)
@@ -1043,13 +1068,45 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         // （扩展名保留输入拼写：`.jpeg` 产物就叫 `.jpeg`；编码器把 jpeg 归一到 jpg —— 同一套编码）
         const OutputFormat file_fmt = output_format_of(inpath, opt.format_same, opt.format);
 
+        // 转换模式不做推理/缩放：只按目标编码器决定透明通道是保留还是铺白底
+        if (opt.convert_only)
+        {
+            const bool flatten = (c == 4) &&
+                (file_fmt.enc == PATHSTR("jpg") || (file_fmt.enc == PATHSTR("png") && !opt.png_keep_alpha));
+            if (flatten)
+            {
+                unsigned char* rgb = flatten_alpha_to_white(pixeldata, w, h);
+                if (!rgb)
+                {
+                    free(pixeldata);
+                    fail(false, "out of memory", inpath);
+                    continue;
+                }
+                free(pixeldata);
+                pixeldata = rgb;
+                c = 3;
+            }
+            else if (c == 1 || c == 2)
+            {
+                unsigned char* rgb = gray_to_rgb(pixeldata, w, h, c);
+                if (!rgb)
+                {
+                    free(pixeldata);
+                    fail(false, "out of memory", inpath);
+                    continue;
+                }
+                pixeldata = rgb;
+                c = 3;
+            }
+        }
+
         // alpha 处理（工单 04）：PNG/WebP 输出保留并同步放大；JPG 输出与白底合成
         bool has_alpha = false;
         std::vector<unsigned char> alpha_src;
         std::vector<unsigned char> alpha_merged; // 工单 15：生存期必须覆盖合并→编码→写盘（旧代码块作用域导致 use-after-free）
         std::vector<unsigned char> alpha_chain_in;   // 工单 43：alpha 过模型时的 3 通道复制缓冲
         std::vector<unsigned char> alpha_chain_out;  // 工单 43：alpha 模型输出取第 0 通道后的单通道缓冲
-        if (c == 4 && file_fmt.enc != PATHSTR("jpg"))
+        if (!opt.convert_only && c == 4 && file_fmt.enc != PATHSTR("jpg"))
         {
             has_alpha = true;
             alpha_src.resize((size_t)w * h);
@@ -1068,7 +1125,7 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
             pixeldata = rgb;
             c = 3;
         }
-        else if (c == 4)
+        else if (!opt.convert_only && c == 4)
         {
             unsigned char* rgb = flatten_alpha_to_white(pixeldata, w, h);
             if (!rgb)
@@ -1080,7 +1137,7 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
             pixeldata = rgb;
             c = 3;
         }
-        else if (c == 1 || c == 2)
+        else if (!opt.convert_only && (c == 1 || c == 2))
         {
             unsigned char* rgb = gray_to_rgb(pixeldata, w, h, c);
             if (!rgb)
@@ -1101,18 +1158,18 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         // 目标尺寸模式的每文件决策：指定维度 ≥ 原图 → 超分；< 原图 → 直通缩放
         // AUTO：按当前文件伪影估计规范档位（单文件命名与模型变体都使用解析结果）
         int file_denoise = denoise_level;
-        if (opt.denoise_auto)
+        bool use_engine = !opt.convert_only;
+        if (opt.denoise_auto && !opt.convert_only)
         {
             file_denoise = estimate_denoise_level(pixeldata, w, h);
             if (opt.verbose)
                 log_err("denoise: auto resolved level=%d\n", file_denoise);
         }
 
-        bool use_engine = true;
         // 本文件要跑的原生档序列（工单 43）：倍率模式固定单轮；目标尺寸模式按计划多轮，
         // 放大全部交给模型，收尾只做缩小
         std::vector<int> plan;
-        if (opt.target_mode)
+        if (!opt.convert_only && opt.target_mode)
         {
             const int orig_dim = opt.target_is_width ? w : h;
             if (opt.target_value < orig_dim)
@@ -1132,9 +1189,9 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         }
 
         // 输出路径（单文件按 SR/直通分别命名；文件夹预构建）
-        std::wstring file_denoise_seg = opt.denoise_auto
-            ? (L"-n" + std::to_wstring(file_denoise))
-            : naming.denoise_seg;
+        std::wstring file_denoise_seg = opt.convert_only
+            ? std::wstring()
+            : (opt.denoise_auto ? (L"-n" + std::to_wstring(file_denoise)) : naming.denoise_seg);
         path_t outpath;
         if (single_file)
         {
@@ -1142,13 +1199,14 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
             // 序列化重命名：单文件输入的产物编号恒为 001（本目录只处理它一张）
             const std::wstring stem = opt.sequence ? sequence_stem(1) : iu_fs_path_w(in.stem());
             outpath = single_file_outpath(in, stem, naming, file_denoise_seg, file_fmt.ext, !use_engine,
-                                          opt.suffix);
+                                          opt.suffix, opt.convert_only);
         }
         else
         {
             const std::wstring name_denoise_seg =
                 product_denoise_seg(opt.suffix, !use_engine, denoise_per_file, file_denoise_seg);
-            outpath = dir_product_path(output_files[i], naming, name_denoise_seg, file_fmt.ext, !use_engine, opt.suffix);
+            outpath = dir_product_path(output_files[i], naming, name_denoise_seg, file_fmt.ext, !use_engine, opt.suffix,
+                                       opt.convert_only);
         }
 
         // 运行期守卫：产物名在跑前算不准的那几路由这里兜底，两条判据与跑前守卫同口径，
@@ -1238,7 +1296,12 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         };
 
         ncnn::Mat outimage;
-        if (use_engine)
+        if (opt.convert_only)
+        {
+            // 转换模式：不跑推理、不改尺寸，解码缓冲直接作为输出图（按目标通道数）
+            outimage = ncnn::Mat(w, h, (void*)pixeldata, (size_t)c, c);
+        }
+        else if (use_engine)
         {
             ncnn::Mat cur(w, h, (void*)pixeldata, (size_t)3, 3); // 首轮输入为解码缓冲（非拥有）
             const bool chain_ok = run_chain(cur);
@@ -1369,7 +1432,11 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
 
         // 检查点：编码写盘前（直通缩放、alpha 合并等不经过推理的路径也在此兜住）
         if (cancel_requested())
+        {
+            if (opt.convert_only)
+                free(pixeldata);
             return EXIT_CANCELLED;
+        }
 
         // 编码（按输出格式；质量参数作用于 jpg/webp）—— file_fmt.enc 是本文件的编码器（工单 71）
         // 写盘顺序固定为「同目录临时文件 → 删源（删除输入文件打开时）→ 改名成目标」：直接截断
@@ -1379,7 +1446,42 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         const path_t tmppath = outpath + L".iu-tmp";
         bool encode_ok = false;
         bool write_ok = false;
-        if (file_fmt.enc == PATHSTR("jpg"))
+        if (opt.convert_only)
+        {
+            // 转换模式的编码：JPG 走 libjpeg-turbo（质量/二次采样），PNG 压缩级别固定 6，WebP 支持无损
+            if (file_fmt.enc == PATHSTR("jpg"))
+            {
+                unsigned char* jbuf = 0;
+                unsigned long jlen = 0;
+                encode_ok = jpeg_encode_rgb((const unsigned char*)outimage.data, outimage.w, outimage.h,
+                                            opt.quality, opt.jpg_subsampling, &jbuf, &jlen);
+                if (encode_ok)
+                {
+                    write_ok = write_file_wide(tmppath, jbuf, (size_t)jlen);
+                    free(jbuf);
+                }
+            }
+            else if (file_fmt.enc == PATHSTR("png"))
+            {
+                MemBuffer buf;
+                const int prev_level = stbi_write_png_compression_level;
+                stbi_write_png_compression_level = 6;
+                encode_ok = stbi_write_png_to_func(stb_write_callback, &buf, outimage.w, outimage.h, outimage.elempack, outimage.data, outimage.w * outimage.elempack) != 0;
+                stbi_write_png_compression_level = prev_level;
+                if (encode_ok)
+                    write_ok = write_file_wide(tmppath, buf.data.data(), buf.data.size());
+            }
+            else // webp
+            {
+                const int webp_rc = opt.webp_lossless
+                    ? webp_save_lossless(tmppath.c_str(), outimage.w, outimage.h, outimage.elempack, (const unsigned char*)outimage.data)
+                    : webp_save(tmppath.c_str(), outimage.w, outimage.h, outimage.elempack, (const unsigned char*)outimage.data, (float)opt.quality);
+                encode_ok = webp_rc >= 0;
+                write_ok = webp_rc == 1;
+            }
+            free(pixeldata);
+        }
+        else if (file_fmt.enc == PATHSTR("jpg"))
         {
             MemBuffer buf;
             encode_ok = stbi_write_jpg_to_func(stb_write_callback, &buf, outimage.w, outimage.h, outimage.elempack, outimage.data, opt.quality) != 0;
@@ -1512,6 +1614,10 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     bool delete_input = false; // 写成完整 tmp 后、改名成目标前删除
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的编号
     bool denoise_auto = false; // AUTO：按文件伪影估计自动选档（工单 06）
+    bool convert_only = false; // 只转换不超分：不加载模型、不改尺寸，只解码后按 -f 目标格式重编码
+    int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
+    bool png_keep_alpha = true; // 转换模式 PNG 保留透明通道（false = 铺白底）
+    bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略 -q）
     int verbose = 0;
 
     setlocale(LC_ALL, "");
@@ -1636,6 +1742,37 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         {
             sequence = true;
         }
+        else if (wcscmp(a, L"--convert-only") == 0)
+        {
+            convert_only = true;
+        }
+        else if (wcscmp(a, L"--subsampling") == 0 && i + 1 < argc)
+        {
+            std::wstring s = argv[++i];
+            if (s == L"444") jpg_subsampling = 0;
+            else if (s == L"422") jpg_subsampling = 1;
+            else if (s == L"420") jpg_subsampling = 2;
+            else
+            {
+                log_err("invalid --subsampling value (444/422/420)\n");
+                return EXIT_PARAM;
+            }
+        }
+        else if (wcscmp(a, L"--png-alpha") == 0 && i + 1 < argc)
+        {
+            std::wstring m = argv[++i];
+            if (m == L"keep") png_keep_alpha = true;
+            else if (m == L"white") png_keep_alpha = false;
+            else
+            {
+                log_err("invalid --png-alpha value (keep/white)\n");
+                return EXIT_PARAM;
+            }
+        }
+        else if (wcscmp(a, L"--webp-lossless") == 0)
+        {
+            webp_lossless = true;
+        }
         else if (wcscmp(a, L"-v") == 0)
         {
             verbose = 1;
@@ -1675,12 +1812,19 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         }
     }
     bool target_mode = width_given || height_given;
+    if (convert_only)
+        target_mode = false; // 转换模式不参与尺寸规划
 
     // ---- 参数校验（全部 -> EXIT_PARAM） ----
     // 工单 71：`-f same` 已在解析时置 format_same，此时 format 保持默认 jpg（不参与编码）
     if (wcscmp(format.c_str(), L"jpg") != 0 && wcscmp(format.c_str(), L"png") != 0 && wcscmp(format.c_str(), L"webp") != 0)
     {
         log_err("invalid format argument (jpg/png/webp/same)\n");
+        return EXIT_PARAM;
+    }
+    if (convert_only && format_same)
+    {
+        log_err("--convert-only requires -f jpg/png/webp\n");
         return EXIT_PARAM;
     }
 
@@ -1696,6 +1840,12 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         return EXIT_PARAM;
     }
 
+    // 转换模式不加载模型：模型清单与参数校验整段跳过
+    ModelInfo convert_dummy;
+    std::vector<ModelInfo> models;
+    const ModelInfo* mi = 0;
+    if (!convert_only)
+    {
     // ---- 模型清单 ----
     // 工单 16 / lessons §1.4：models 定位顺序 —— 显式 --models-dir > 引擎目录/models >
     // 引擎上级/models > CWD/models。exe 优先：CWD 里若有过期清单，不得压过引擎自带的清单；
@@ -1716,7 +1866,6 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             }
         }
     }
-    std::vector<ModelInfo> models;
     if (!parse_manifest(models_dir + PATHSTR("/manifest.conf"), models) || models.empty())
     {
         log_err("cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
@@ -1724,7 +1873,6 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     }
 
     std::string wid(model_id.begin(), model_id.end());
-    const ModelInfo* mi = 0;
     for (const ModelInfo& m : models)
     {
         if (m.id == wid)
@@ -1738,8 +1886,13 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         log_err("unknown model id: %s\n", iu_to_utf8(model_id).c_str());
         return EXIT_PARAM;
     }
+    }
+    else
+    {
+        mi = &convert_dummy;
+    }
 
-    if (denoise_auto)
+    if (!convert_only && denoise_auto)
     {
         // 工单 44：AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
         // 只有 无/高）会在运行期落到不存在的档位，故 AUTO 要求 无/低/中/高 四档齐备
@@ -1752,7 +1905,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         }
         denoise_level = 0; // 具体档位按文件估计（见 run_files）
     }
-    if (mi->denoise.find(denoise_level) == mi->denoise.end())
+    if (!convert_only && mi->denoise.find(denoise_level) == mi->denoise.end())
     {
         log_err("model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
         return EXIT_PARAM;
@@ -1782,7 +1935,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     }();
 
     // 倍率模式：倍数合法性（清单原生倍率）
-    if (!target_mode)
+    if (!convert_only && !target_mode)
     {
         bool ok = false;
         for (int s : mi->scales)
@@ -1881,7 +2034,9 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         // 开（文件）/关：不建输出目录，产物落**源文件同目录**，段（开（文件）才有）加在文件名上。
         // 例外：后两态与「删除输入文件」合用即整树原地转换/覆盖，二次运行会把产物当输入再跑一轮
         std::error_code ec;
-        const std::filesystem::path out_dir_path = in.parent_path() / iu_fs_path(iu_fs_path_w(in.filename()) + L"-(" + wdisplay + L")" + dir_denoise_seg + L"-" + scale_seg);
+        const std::filesystem::path out_dir_path = convert_only
+            ? in.parent_path() / iu_fs_path(iu_fs_path_w(in.filename()) + L"-conv")
+            : in.parent_path() / iu_fs_path(iu_fs_path_w(in.filename()) + L"-(" + wdisplay + L")" + dir_denoise_seg + L"-" + scale_seg);
         // 序列化重命名的编号：每个目录（相对路径的父目录）各自从 001 起，3 位补零、
         // 超过 999 自然变 4 位；产物名主干换成本编号，源文件名不动
         std::map<std::wstring, int, OrdinalLess> sequence_counter;
@@ -1927,7 +2082,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             auto product_path = [&](size_t i) {
                 return dir_product_path(output_files[i], naming, guard_denoise_seg,
                                         output_format_of(input_files[i], format_same, format).ext,
-                                        false, suffix);
+                                        false, suffix, convert_only);
             };
             std::map<std::wstring, size_t, OrdinalLess> by_input;
             for (size_t i = 0; i < input_files.size(); i++)
@@ -1985,6 +2140,24 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         }
         input_files.push_back(inputpath);
         // 单文件输出路径在 run_files 内按实际路径（SR / 直通缩放）生成
+    }
+
+    // 只转换不超分：不加载模型、不初始化推理，直接复用文件任务循环
+    if (convert_only)
+    {
+        RunOptions copt;
+        copt.format = format;
+        copt.quality = quality;
+        copt.convert_only = true;
+        copt.jpg_subsampling = jpg_subsampling;
+        copt.png_keep_alpha = png_keep_alpha;
+        copt.webp_lossless = webp_lossless;
+        copt.verbose = verbose != 0;
+        copt.suffix = suffix;
+        copt.delete_input = delete_input;
+        copt.sequence = sequence;
+        return run_files<Waifu2xEngine>(nullptr, models_dir, *mi, input_files, output_files, single_file,
+                                        false, 0, naming, copt);
     }
 
     // ---- ncnn 初始化 ----
