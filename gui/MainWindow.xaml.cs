@@ -412,26 +412,26 @@ public partial class MainWindow : Window
             InputBox.Text = dlg.FileName;
     }
 
+    // 窗口级隧道拖拽事件：先于输入框、下拉、文本框、日志框等子控件接收，只拦截文件拖放
     private void OnDragOver(object sender, DragEventArgs e) => HandleDragOver(e);
 
     private void OnDrop(object sender, DragEventArgs e) => HandleDrop(e);
 
-    // 工单 11：输入框自身接受拖放（TextBox 内建处理会吞掉冒泡事件，用隧道事件拦截）
-    private void OnInputPreviewDragOver(object sender, DragEventArgs e) => HandleDragOver(e);
-
-    private void OnInputPreviewDrop(object sender, DragEventArgs e) => HandleDrop(e);
-
     private static void HandleDragOver(DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+            return;
+        e.Effects = DragDropEffects.Copy;
         e.Handled = true;
     }
 
     private void HandleDrop(DragEventArgs e)
     {
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
             InputBox.Text = files[0];
-        e.Handled = true;
+            e.Handled = true;
+        }
     }
 
     private async void OnStart(object sender, RoutedEventArgs e)

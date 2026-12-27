@@ -5,7 +5,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ImageUpscale 图像超分" Height="734" Width="920"
         MinWidth="780" MinHeight="644"
-        AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver" Closing="OnClosing"
+        AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" Closing="OnClosing"
         SizeChanged="OnWindowSizeChanged">
     <Window.Resources>
         <!-- 工单 12：经典主题下控件文字默认顶对齐，显式垂直居中，不依赖系统主题 -->
@@ -38,12 +38,11 @@
             <RowDefinition x:Name="LogRow" Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 输入（工单 11：可编辑；输入框自身支持拖入） -->
+        <!-- 输入（可编辑；窗口任意位置可拖入文件或文件夹） -->
         <GroupBox Grid.Row="0" Header="输入（支持拖入文件或文件夹）" Padding="8" Margin="0,0,0,8">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="浏览…" Width="80" Margin="6,0,0,0" Click="OnBrowse"/>
-                <TextBox x:Name="InputBox" Background="White" Height="28"
-                         PreviewDragOver="OnInputPreviewDragOver" PreviewDrop="OnInputPreviewDrop"/>
+                <TextBox x:Name="InputBox" Background="White" Height="28"/>
             </DockPanel>
         </GroupBox>
 
