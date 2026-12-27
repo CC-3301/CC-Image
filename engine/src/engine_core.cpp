@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 #include <clocale>
 #include <exception>
 #include <filesystem>
@@ -48,6 +49,14 @@
 static iu_line_cb g_out_cb;
 static iu_line_cb g_err_cb;
 static void* g_user;
+
+// 取消处理：协作式取消标志。任意线程可置位（iu_request_cancel），iu_run 入口复位
+static std::atomic<bool> g_cancel_requested(false);
+
+static bool cancel_requested()
+{
+    return g_cancel_requested.load(std::memory_order_relaxed);
+}
 
 static void vlog(iu_line_cb cb, const char* fmt, va_list ap)
 {
@@ -108,13 +117,14 @@ static void print_usage()
     log_out("  -h                   show this help\n");
 }
 
-// 退出码：0 成功 / 1 参数错误 / 2 模型或推理失败 / 3 IO 错误
+// 退出码：0 成功 / 1 参数错误 / 2 模型或推理失败 / 3 IO 错误 / 4 已取消
 enum ExitCode
 {
     EXIT_OK = 0,
     EXIT_PARAM = 1,
     EXIT_INFER = 2,
-    EXIT_IO = 3
+    EXIT_IO = 3,
+    EXIT_CANCELLED = 4
 };
 
 // ---- 模型清单（与 GUI 共享格式） ----
@@ -970,6 +980,10 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
 
     for (int i = 0; i < total; i++)
     {
+        // 检查点：每个文件开始处理前
+        if (cancel_requested())
+            return EXIT_CANCELLED;
+
         const path_t& inpath = input_files[i];
 
         // 解码
@@ -1174,6 +1188,9 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         {
             for (size_t pi = 0; pi < plan.size(); ++pi)
             {
+                // 检查点：当前文件每轮模型推理前
+                if (cancel_requested())
+                    return false;
                 const int s = plan[pi];
                 if (s != loaded_scale || file_denoise != loaded_denoise)
                 {
@@ -1212,6 +1229,9 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
                     fail(true, "inference failed", inpath);
                     return false;
                 }
+                // 检查点：每轮推理结束后、编码写盘前
+                if (cancel_requested())
+                    return false;
                 cur = next; // ncnn::Mat 带引用计数，赋值即接管（工单 15 的生存期教训）
             }
             return true;
@@ -1225,6 +1245,8 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
             free(pixeldata);
             if (!chain_ok)
             {
+                if (cancel_requested())
+                    return EXIT_CANCELLED;
                 continue;
             }
 
@@ -1300,6 +1322,8 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
                 ncnn::Mat alpha_cur(w, h, alpha_chain_in.data(), (size_t)3, 3);
                 if (!run_chain(alpha_cur))
                 {
+                    if (cancel_requested())
+                        return EXIT_CANCELLED;
                     continue;
                 }
 
@@ -1342,6 +1366,10 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
             }
             outimage = ncnn::Mat(outimage.w, outimage.h, (void*)alpha_merged.data(), (size_t)4, 4);
         }
+
+        // 检查点：编码写盘前（直通缩放、alpha 合并等不经过推理的路径也在此兜住）
+        if (cancel_requested())
+            return EXIT_CANCELLED;
 
         // 编码（按输出格式；质量参数作用于 jpg/webp）—— file_fmt.enc 是本文件的编码器（工单 71）
         // 写盘顺序固定为「同目录临时文件 → 删源（删除输入文件打开时）→ 改名成目标」：直接截断
@@ -2086,8 +2114,14 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     return rc;
 }
 
+IU_API void iu_request_cancel(void)
+{
+    g_cancel_requested.store(true, std::memory_order_relaxed);
+}
+
 IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
 {
+    g_cancel_requested.store(false, std::memory_order_relaxed);
     g_out_cb = out_cb;
     g_err_cb = err_cb;
     g_user = user;

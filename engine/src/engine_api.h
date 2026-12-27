@@ -1,6 +1,6 @@
 // iu_engine.dll 对外导出面（工单 27：引擎与 GUI 融合，进程内调用）
 // 行协议与原 CLI 进程版字节一致：progress d/t / <in> -> <out> done / done，
-// 退出码 0 成功 / 1 参数错误 / 2 模型或推理失败 / 3 IO 错误。
+// 退出码 0 成功 / 1 参数错误 / 2 模型或推理失败 / 3 IO 错误 / 4 已取消。
 #ifndef IU_ENGINE_API_H
 #define IU_ENGINE_API_H
 
@@ -18,10 +18,15 @@
 // user 为调用方透传上下文；回调在 iu_run 调用线程上同步触发，引擎不并发输出。
 typedef void (*iu_line_cb)(const char* line_utf8, void* user);
 
+// 请求取消当前任务（协作式）：置位内部原子标志，可在任意线程调用；iu_run 入口复位。
+// 检查点：每个文件开始前、每轮模型推理前、每轮推理结束后编码写盘前；取消时当前文件不编码不写盘，
+// 已完成文件的产物保留，剩余文件跳过。
+IU_API void iu_request_cancel(void);
+
 // 运行一次超分任务（同步，完成后返回）。
 // argv[0] 为程序名占位，参数解析从 argv[1] 开始；参数语义与原 CLI 完全一致。
 // 非线程安全：同一进程内请串行调用。
-// 返回退出码：0 / 1 / 2 / 3（含义见文件头）。
+// 返回退出码：0 / 1 / 2 / 3 / 4（含义见文件头）。
 IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user);
 
 #endif // IU_ENGINE_API_H
