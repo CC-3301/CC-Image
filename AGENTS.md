@@ -4,7 +4,7 @@
 
 ### 工单（Issue tracker）
 
-工单以本地 markdown 文件存放在本仓库 `.scratch/<feature>/` 下。详见 `docs/agents/issue-tracker.md`。
+工单以 GitHub Issues 存于 `CC-3301/Image-Upscale`，用 `gh` CLI 操作。详见 `docs/agents/issue-tracker.md`。
 
 ### 分诊标签（Triage labels）
 
