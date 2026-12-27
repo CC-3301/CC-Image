@@ -17,7 +17,7 @@
 
 namespace iu {
 
-// 模型后端共用配置字段（IEngine::configure 收拢于此）
+// 模型后端共用配置字段（IEngine::configure 填充）
 struct BackendConfig
 {
     int noise = 0;
@@ -69,13 +69,17 @@ enum class PostprocLayout
     Realcugan4x,
 };
 
-// 归一化模式（pro 权重走 [0.15, 0.85] 仿射）
+// 浮点归一化模式（pro 权重走 [0.15, 0.85] 仿射）
 enum class NormMode
 {
     MulInv255,
-    Div255,
     ProAffine,
-    // RealESRGAN CPU 路径原实现对 float 数据按字节读取后除以 255（保持与改前逐位一致）
+};
+
+// CPU 输入归一化方式：ByteReinterpret 把 float 缓冲按原始字节读取后除以 255
+enum class CpuNormMode
+{
+    Float,
     ByteReinterpret,
 };
 
@@ -83,14 +87,45 @@ inline float skeleton_norm(NormMode mode, float v)
 {
     if (mode == NormMode::ProAffine)
         return v * (0.7f / 255.f) + 0.15f;
-    if (mode == NormMode::Div255)
-        return v / 255.f;
     return v * (1 / 255.f);
 }
 
 inline float skeleton_denorm(bool pro, float v)
 {
     return pro ? (v - 0.15f) * (255.f / 0.7f) : v * 255.f;
+}
+
+// ---- 分块 / TTA 遍历骨架 ----
+
+// 按 tile_size 切分图像，按 tile_step 步进遍历完整块组。
+// fn(yi, xi, xtiles, ytiles)；返回遍历的块组数。
+template <typename Fn>
+int skeleton_tile_grid(int w, int h, int tile_size, int tile_step, Fn fn)
+{
+    const int xtiles = (w + tile_size - 1) / tile_size;
+    const int ytiles = (h + tile_size - 1) / tile_size;
+
+    int blocks = 0;
+    for (int yi = 0; yi + tile_step - 1 < ytiles; yi += tile_step)
+    {
+        for (int xi = 0; xi + tile_step - 1 < xtiles; xi += tile_step)
+        {
+            fn(yi, xi, xtiles, ytiles);
+            blocks++;
+        }
+    }
+    return blocks;
+}
+
+// 遍历 TTA 方向：开启 TTA 时为 0..7，否则仅 0。
+template <typename Fn>
+void skeleton_for_tta(bool tta_mode, Fn fn)
+{
+    const int directions = tta_mode ? 8 : 1;
+    for (int ti = 0; ti < directions; ti++)
+    {
+        fn(ti);
+    }
 }
 
 // ---- GPU 骨架 ----
@@ -659,6 +694,7 @@ struct CpuSkeletonConfig
     bool tta_mode = false;
     PrepadRule prepad_rule = PrepadRule::None;
     NormMode norm_mode = NormMode::MulInv255;
+    CpuNormMode cpu_norm_mode = CpuNormMode::Float;
     bool alpha_from_nopad = true;
     int border_type = 1; // ncnn::BORDER_REPLICATE
     bool scale4_residual = false;
@@ -672,11 +708,11 @@ struct CpuSkeletonConfig
     ncnn::Layer* bicubic_4x = nullptr;
 };
 
-inline void skeleton_cpu_normalize(const ncnn::Mat& in, ncnn::Mat& out, NormMode mode)
+inline void skeleton_cpu_normalize(const ncnn::Mat& in, ncnn::Mat& out, NormMode norm_mode, CpuNormMode cpu_norm_mode)
 {
     for (int q = 0; q < 3; q++)
     {
-        if (mode == NormMode::ByteReinterpret)
+        if (cpu_norm_mode == CpuNormMode::ByteReinterpret)
         {
             const unsigned char* iptr = in.channel(q);
             float* optr = out.channel(q);
@@ -688,7 +724,7 @@ inline void skeleton_cpu_normalize(const ncnn::Mat& in, ncnn::Mat& out, NormMode
             const float* ptr = in.channel(q);
             float* outptr = out.channel(q);
             for (int i = 0; i < in.w * in.h; i++)
-                *outptr++ = skeleton_norm(mode, *ptr++);
+                *outptr++ = skeleton_norm(norm_mode, *ptr++);
         }
     }
 }
@@ -798,7 +834,7 @@ int skeleton_cpu(
                 ncnn::Mat in_alpha_tile;
                 {
                     in_tile[0].create(in.w, in.h, 3);
-                    skeleton_cpu_normalize(in, in_tile[0], sc.norm_mode);
+                    skeleton_cpu_normalize(in, in_tile[0], sc.norm_mode, sc.cpu_norm_mode);
 
                     if (channels == 4 && sc.merge_alpha)
                     {
@@ -957,7 +993,7 @@ int skeleton_cpu(
                 ncnn::Mat in_alpha_tile;
                 {
                     in_tile.create(in.w, in.h, 3);
-                    skeleton_cpu_normalize(in, in_tile, sc.norm_mode);
+                    skeleton_cpu_normalize(in, in_tile, sc.norm_mode, sc.cpu_norm_mode);
 
                     if (channels == 4 && sc.merge_alpha)
                     {

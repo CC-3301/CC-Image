@@ -328,7 +328,7 @@ struct IEngine
     virtual int load_files(const std::wstring& parampath, const std::wstring& binpath) = 0;
     virtual int process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const = 0;
     virtual iu::BackendConfig& config() = 0;
-    // 配置字段收拢到骨架的 BackendConfig，各后端不再各自转发
+    // 配置字段由骨架的 BackendConfig 承载
     void configure(int scale, int denoise_level, int tilesize, int prepadding)
     {
         iu::BackendConfig& c = config();

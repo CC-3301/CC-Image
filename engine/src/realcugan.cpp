@@ -647,49 +647,24 @@ int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std
 }
 int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = cfg.tilesize;
-    const int TILE_SIZE_Y = cfg.tilesize;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::VkMat> > feats(names.size());
-    for (int yi = 0; yi < ytiles; yi++)
+    const int blocks = iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::VkMat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = ytiles * xtiles * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     ncnn::VkCompute cmd(vkdev);
 
@@ -760,29 +735,16 @@ int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<s
     cmd.submit_and_wait();
     cmd.reset();
 
-
-    for (int yi = 0; yi < ytiles; yi++)
+    iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }
@@ -825,49 +787,24 @@ int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std:
 }
 int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = 32;
-    const int TILE_SIZE_Y = 32;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::VkMat> > feats(names.size());
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    const int blocks = iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::VkMat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::VkMat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::VkMat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = (ytiles / 3) * (xtiles / 3) * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     ncnn::VkCompute cmd(vkdev);
 
@@ -938,45 +875,24 @@ int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const st
     cmd.submit_and_wait();
     cmd.reset();
 
-
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 2, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }
@@ -1034,51 +950,24 @@ int RealCUGAN::process_cpu_se_stage2(const ncnn::Mat& inimage, const std::vector
 }
 int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = cfg.tilesize;
-    const int TILE_SIZE_Y = cfg.tilesize;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::Mat> > feats(names.size());
-    for (int yi = 0; yi < ytiles; yi++)
+    const int blocks = iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::Mat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = ytiles * xtiles * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     // global average
     std::vector<ncnn::Mat> avgfeats(names.size());
@@ -1111,28 +1000,16 @@ int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vect
         }
     }
 
-    for (int yi = 0; yi < ytiles; yi++)
+    iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi < xtiles; xi++)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }
@@ -1170,51 +1047,24 @@ int RealCUGAN::process_cpu_se_very_rough_stage0(const ncnn::Mat& inimage, const 
 }
 int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache) const
 {
-    const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
     const int h = inimage.h;
-    const int channels = inimage.elempack;
-
-    const int TILE_SIZE_X = 32;
-    const int TILE_SIZE_Y = 32;
-
-    ncnn::Option opt = net.opt;
-
-    // each tile 400x400
-    const int xtiles = (w + TILE_SIZE_X - 1) / TILE_SIZE_X;
-    const int ytiles = (h + TILE_SIZE_Y - 1) / TILE_SIZE_Y;
 
     std::vector< std::vector<ncnn::Mat> > feats(names.size());
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    const int blocks = iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            ncnn::Mat feat;
-                            cache.load(yi, xi, ti, names[i], feat);
-
-                            feats[i].push_back(feat);
-                        }
-                    }
-                    else
-                    {
-                        ncnn::Mat feat;
-                        cache.load(yi, xi, 0, names[i], feat);
-
-                        feats[i].push_back(feat);
-                    }
-                }
-            }
+                ncnn::Mat feat;
+                cache.load(yi, xi, ti, names[i], feat);
+                feats[i].push_back(feat);
+            });
         }
-    }
+    });
 
-    const int tiles = (ytiles / 3) * (xtiles / 3) * (tta_mode ? 8 : 1);
+    const int tiles = blocks * (tta_mode ? 8 : 1);
 
     // global average
     std::vector<ncnn::Mat> avgfeats(names.size());
@@ -1247,44 +1097,24 @@ int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, cons
         }
     }
 
-    for (int yi = 0; yi + 2 < ytiles; yi += 3)
+    iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
-        for (int xi = 0; xi + 2 < xtiles; xi += 3)
+        for (size_t i = 0; i < names.size(); i++)
         {
+            iu::skeleton_for_tta(tta_mode, [&](int ti)
             {
-                for (size_t i = 0; i < names.size(); i++)
-                {
-                    if (tta_mode)
-                    {
-                        for (int ti = 0; ti < 8; ti++)
-                        {
-                            cache.save(yi, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
-                            cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
-                        }
-                    }
-                    else
-                    {
-                        cache.save(yi, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 1, xi + 2, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 1, 0, names[i], avgfeats[i]);
-                        cache.save(yi + 2, xi + 2, 0, names[i], avgfeats[i]);
-                    }
-                }
-            }
+                cache.save(yi, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 1, xi + 2, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 1, ti, names[i], avgfeats[i]);
+                cache.save(yi + 2, xi + 2, ti, names[i], avgfeats[i]);
+            });
         }
-    }
+    });
 
     return 0;
 }

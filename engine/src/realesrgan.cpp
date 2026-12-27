@@ -250,7 +250,7 @@ int RealESRGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
     sc.net = &net;
     sc.tta_mode = false;
     sc.prepad_rule = iu::PrepadRule::ScaleRound;
-    sc.norm_mode = iu::NormMode::ByteReinterpret;
+    sc.cpu_norm_mode = iu::CpuNormMode::ByteReinterpret;
     sc.alpha_from_nopad = false;
     sc.border_type = ncnn::BORDER_REPLICATE;
     sc.scale4_residual = false;
