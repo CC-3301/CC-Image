@@ -667,7 +667,7 @@ public partial class MainWindow : Window
         DenoiseOutputGroup.IsEnabled = enabled;
     }
 
-    // 「设置…」：模态窗口；确定才写回，取消/关窗丢弃本次改动
+    // 「设置」：模态窗口；确定才写回，取消/关窗丢弃本次改动
     private void OnConvertSettings(object sender, RoutedEventArgs e)
     {
         var dlg = new FormatConvertSettingsWindow(_convertSettings) { Owner = this };
