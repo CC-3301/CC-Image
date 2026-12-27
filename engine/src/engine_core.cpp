@@ -428,6 +428,12 @@ static int estimate_denoise_level(const unsigned char* rgb, int w, int h)
     return 0;
 }
 
+// 档位解析：AUTO 按像素伪影估计，否则用固定档位
+static int resolve_denoise_level(bool denoise_auto, int fixed_level, const unsigned char* rgb, int w, int h)
+{
+    return denoise_auto ? estimate_denoise_level(rgb, w, h) : fixed_level;
+}
+
 // 首文件降噪探测（工单 39）：AUTO 的档位逐文件解析，而输出目录名必须在建目录前定下来，
 // 只能体现首文件档位——故先解一次首文件。解码/内存失败返回 0（等同"无降噪"）。
 static int probe_denoise_level(const path_t& path, const path_t& format)
@@ -488,7 +494,7 @@ static int probe_denoise_level(const path_t& path, const path_t& format)
     int level = 0;
     if (rgb)
     {
-        level = estimate_denoise_level(rgb, w, h);
+        level = resolve_denoise_level(true, 0, rgb, w, h);
         if (rgb != pixeldata)
             free(rgb);
     }
@@ -666,7 +672,7 @@ static bool resolve_model_files(const std::wstring& models_dir, const ModelInfo&
 }
 
 // 产物名的命名段（工单 02 命名规则 / 工单 39 逐文件档位 / 工单 50 无后缀）
-// 工单 61：run_files 与 single_file_outpath 共用同一份，不再逐个位置传参
+// 工单 61：跑前守卫与 run_files 共用同一份，不再逐个位置传参
 // 工单 65：构造一律具名赋值，不依赖字段顺序
 // 工单 71：`ext` 字段已删 —— 输出扩展名改为**逐文件**参数（`--format same` 时跟随每个输入自己的扩展名），
 // 不再是整批一个值，故不进命名段
@@ -698,20 +704,6 @@ static bool suffix_uses_folder(SuffixMode mode)
 static bool suffix_puts_segment_in_name(SuffixMode mode)
 {
     return mode == SUFFIX_BOTH || mode == SUFFIX_FILE;
-}
-
-// 产物文件名是否补 -nN（段在文件名上时才补）：开（文件）恒补；开（两者）只在 AUTO 逐文件档位
-// 不一致时补；开（文件夹）/关的文件名永远干净；直通缩放不跑模型，不带降噪段。
-// **只作用于目录输入的产物文件名**：单文件输入走 single_file_outpath，那边恒写整段。
-// run_files 与跑前撞车守卫共用这一处 —— 判据手抄两份时「只改一处」就是静默错名
-static std::wstring product_denoise_seg(SuffixMode suffix, bool direct_resize, bool denoise_per_file,
-                                        const std::wstring& file_denoise_seg)
-{
-    if (direct_resize || !suffix_puts_segment_in_name(suffix))
-        return std::wstring();
-    if (suffix == SUFFIX_BOTH && !denoise_per_file)
-        return std::wstring();
-    return file_denoise_seg;
 }
 
 // 运行期标量参数（工单 61）：构造一律具名赋值（工单 65），不依赖字段顺序
@@ -885,33 +877,6 @@ static bool collision_guard_enabled(bool sequence, bool delete_input)
     return !sequence && !delete_input;
 }
 
-// 单文件输出的命名（工单 02 命名规则）
-// SR 路径：A-(模型名)-[nN-]<倍率|尺寸>；直通缩放：A-(Resize)-<尺寸>
-// 四态：单文件输入没有输出文件夹可挂段 —— 开（两者）/开（文件）把段写在产物文件名上，
-// 开（文件夹）与关等价，产物 = A.<输出格式扩展名>（同格式即原地覆盖源文件）
-// file_denoise_seg 是**本文件**解析出的降噪段（AUTO 时逐文件不同），不取自 naming.denoise_seg（批量档位段）
-// file_ext 是**本文件**的产物扩展名（`--format same` 时跟随输入，故不进 naming）
-// stem 是产物名主干：序列化重命名时是编号（单文件恒为 001），否则是源文件名
-static path_t single_file_outpath(const std::filesystem::path& in, const std::wstring& stem,
-                                  const NamingSegments& naming, const std::wstring& file_denoise_seg,
-                                  const path_t& file_ext, bool direct_resize, SuffixMode suffix,
-                                  bool convert_only)
-{
-    if (convert_only)
-    {
-        // 转换模式：段固定为 -conv，无模型/倍率/档位
-        if (!suffix_puts_segment_in_name(suffix))
-            return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"." + file_ext));
-        return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"-conv." + file_ext));
-    }
-    if (!suffix_puts_segment_in_name(suffix))
-        return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"." + file_ext));
-    if (direct_resize)
-        return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"-(Resize)-" + naming.scale_seg + L"." + file_ext));
-    return iu_fs_path_w(in.parent_path() / iu_fs_path(stem + L"-(" + naming.display + L")" + file_denoise_seg + L"-" +
-                                                  naming.scale_seg + L"." + file_ext));
-}
-
 // 工单 71：输入扩展名 → 编码器 token（jpeg/jpg → jpg；大小写不敏感）。
 // 返回空串 = 不是本工具支持的图片扩展名（调用方已先经 ext_is_image 校验）
 static path_t encoder_of_input_extension(const path_t& ext)
@@ -950,30 +915,94 @@ static OutputFormat output_format_of(const path_t& inpath, bool format_same, con
     return f;
 }
 
-// 目录模式的产物路径：out_base 已去掉扩展名 —— 开（两者）/开（文件夹）时是输出目录内的相对路径
-// （段在目录名上），开（文件）/关时是源文件同目录的原路径；file_denoise_seg 为空即文件名干净
-// （开（文件夹）、关，以及开（两者）且全批同档）。跑前守卫与 run_files 共用这一处 ——
-// 公式手抄两份时“只改一处”就是静默错名
-static path_t dir_product_path(const path_t& out_base, const NamingSegments& naming,
-                               const std::wstring& file_denoise_seg, const path_t& file_ext,
-                               bool direct_resize, SuffixMode suffix, bool convert_only)
+// 直通缩放判定：目标尺寸模式下指定维度小于原图 → 跳过模型、等比缩放直达
+static bool is_direct_resize(bool target_mode, bool target_is_width, int target_value, int w, int h)
 {
+    if (!target_mode)
+        return false;
+    const int orig_dim = target_is_width ? w : h;
+    return target_value < orig_dim;
+}
+
+// 产物路径的唯一公式：out_base 已去掉扩展名（单文件为输入同目录 + 主干，目录为预构建的产物主干）。
+// 单文件与目录、转换与超分、后缀四态都收口到这里；file_denoise_seg 为本文件解析出的降噪段。
+// 单文件没有输出文件夹可挂段：开（两者）按开（文件）处理，开（文件夹）按关处理。
+static path_t product_path(const path_t& out_base, const NamingSegments& naming,
+                           const std::wstring& file_denoise_seg, const path_t& file_ext,
+                           bool direct_resize, SuffixMode suffix, bool convert_only,
+                           bool single_file, bool denoise_per_file)
+{
+    const SuffixMode mode = single_file
+        ? (suffix_puts_segment_in_name(suffix) ? SUFFIX_FILE : SUFFIX_NONE)
+        : suffix;
     if (convert_only)
     {
-        // 转换模式：段固定为 -conv；开（两者）/开（文件夹）文件名干净，开（文件）文件名带 -conv
-        if (suffix == SUFFIX_FILE)
+        // 转换模式：段固定为 -conv，无模型/倍率/档位；目录仅开（文件）文件名带 -conv
+        if (mode == SUFFIX_FILE)
             return out_base + L"-conv." + file_ext;
         return out_base + L"." + file_ext;
     }
-    if (suffix_uses_folder(suffix))
-        return out_base + file_denoise_seg + L"." + file_ext;
-    if (suffix == SUFFIX_FILE)
-    {
-        if (direct_resize)
-            return out_base + L"-(Resize)-" + naming.scale_seg + L"." + file_ext;
-        return out_base + L"-(" + naming.display + L")" + file_denoise_seg + L"-" + naming.scale_seg + L"." + file_ext;
-    }
-    return out_base + L"." + file_ext;
+    if (mode == SUFFIX_NONE || mode == SUFFIX_FOLDER)
+        return out_base + L"." + file_ext;
+    if (mode == SUFFIX_BOTH)
+        // 段在输出文件夹名上，产物文件名按 AUTO 逐文件档位补 -nN（直通缩放不写）
+        return out_base + ((denoise_per_file && !direct_resize) ? file_denoise_seg : L"") + L"." + file_ext;
+    // SUFFIX_FILE（含单文件的开（两者））
+    if (direct_resize)
+        return out_base + L"-(Resize)-" + naming.scale_seg + L"." + file_ext;
+    return out_base + L"-(" + naming.display + L")" + file_denoise_seg + L"-" + naming.scale_seg + L"." + file_ext;
+}
+
+// 本文件降噪段：转换模式不写；AUTO 写本文件解析出的档位；否则用批量档位段
+static std::wstring file_denoise_seg_of(bool convert_only, bool denoise_auto, int level,
+                                        const NamingSegments& naming)
+{
+    if (convert_only)
+        return std::wstring();
+    return denoise_auto ? (L"-n" + std::to_wstring(level)) : naming.denoise_seg;
+}
+
+// 每文件处理计划：直通缩放判定与产物路径的唯一决策结果。
+// 跑前守卫（未解码，w/h 传 0）与 run_files（解码后）都经 build_file_plan 得到。
+struct FilePlan
+{
+    bool direct_resize = false; // 目标尺寸小于原图 → 直通缩放
+    path_t outpath;             // 产物路径
+};
+
+static FilePlan build_file_plan(const path_t& out_base, int w, int h, int resolved_level,
+                                const OutputFormat& fmt, const NamingSegments& naming,
+                                const RunOptions& opt, bool single_file, bool denoise_per_file)
+{
+    FilePlan plan;
+    const std::wstring file_denoise_seg = file_denoise_seg_of(opt.convert_only, opt.denoise_auto,
+                                                              resolved_level, naming);
+    plan.direct_resize = is_direct_resize(opt.target_mode, opt.target_is_width, opt.target_value, w, h);
+    plan.outpath = product_path(out_base, naming, file_denoise_seg, fmt.ext, plan.direct_resize,
+                                opt.suffix, opt.convert_only, single_file, denoise_per_file);
+    return plan;
+}
+
+// 产物撞车判据（跑前守卫与运行期守卫共用）：
+//   ① 产物撞上同批另一个输入文件；② 产物撞上已写出的产物。索引相同的「产物覆盖自己」放行。
+enum class ProductCollision
+{
+    None = 0,
+    AnotherInput = 1,
+    AlreadyWritten = 2
+};
+
+static ProductCollision check_product_collision(
+    const std::wstring& key, size_t self_index,
+    const std::map<std::wstring, size_t, OrdinalLess>& inputs,
+    const std::map<std::wstring, size_t, OrdinalLess>& products)
+{
+    auto in_it = inputs.find(key);
+    if (in_it != inputs.end() && in_it->second != self_index)
+        return ProductCollision::AnotherInput;
+    if (products.find(key) != products.end())
+        return ProductCollision::AlreadyWritten;
+    return ProductCollision::None;
 }
 
 // 解码 → 推理/直通缩放 → 编码 循环（顺序流水，进度行输出到 stdout）
@@ -982,6 +1011,7 @@ template <typename Engine>
 static int run_files(Engine* engine, const std::wstring& models_dir, const ModelInfo& mi,
                      const std::vector<path_t>& input_files, const std::vector<path_t>& output_files,
                      bool single_file, bool denoise_per_file, int denoise_level,
+                     const std::vector<int>& probed_levels,
                      const NamingSegments& naming, const RunOptions& opt)
 {
     const int total = (int)input_files.size();
@@ -1185,58 +1215,50 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
             log_err("loaded %s (%dx%d)\n", iu_to_utf8(inpath).c_str(), w, h);
         }
 
-        // 目标尺寸模式的每文件决策：指定维度 ≥ 原图 → 超分；< 原图 → 直通缩放
-        // AUTO：按当前文件伪影估计规范档位（单文件命名与模型变体都使用解析结果）
+        // 档位解析：AUTO 复用跑前探测结果，未探测的文件按解码像素估计
         int file_denoise = denoise_level;
-        bool use_engine = !opt.convert_only;
         if (opt.denoise_auto && !opt.convert_only)
         {
-            file_denoise = estimate_denoise_level(pixeldata, w, h);
+            const bool has_probed = i < (int)probed_levels.size() && probed_levels[i] >= 0;
+            file_denoise = has_probed ? probed_levels[i]
+                                      : resolve_denoise_level(true, denoise_level, pixeldata, w, h);
             if (opt.verbose)
                 log_err("denoise: auto resolved level=%d\n", file_denoise);
         }
 
+        // 产物路径主干：单文件为输入同目录 + 主干，目录为跑前预构建
+        path_t out_base;
+        if (single_file)
+        {
+            std::filesystem::path in = iu_fs_path(inpath);
+            // 序列化重命名：单文件输入的产物编号恒为 001（本目录只处理它一张）
+            const std::wstring stem = opt.sequence ? sequence_stem(1) : iu_fs_path_w(in.stem());
+            out_base = iu_fs_path_w(in.parent_path() / iu_fs_path(stem));
+        }
+        else
+        {
+            out_base = output_files[i];
+        }
+
+        // 每文件计划：档位、直通缩放、后缀四态与产物路径的唯一来源
+        const FilePlan file_plan = build_file_plan(out_base, w, h, file_denoise, file_fmt, naming, opt,
+                                                   single_file, denoise_per_file);
+        const bool use_engine = !opt.convert_only && !file_plan.direct_resize;
+        path_t outpath = file_plan.outpath;
+
         // 本文件要跑的原生档序列（工单 43）：倍率模式固定单轮；目标尺寸模式按计划多轮，
         // 放大全部交给模型，收尾只做缩小
         std::vector<int> plan;
-        if (!opt.convert_only && opt.target_mode)
+        if (use_engine && opt.target_mode)
         {
             const int orig_dim = opt.target_is_width ? w : h;
-            if (opt.target_value < orig_dim)
-            {
-                use_engine = false;
-            }
-            else
-            {
-                plan = plan_native_scales(mi, (double)opt.target_value / (double)orig_dim);
-            }
+            plan = plan_native_scales(mi, (double)opt.target_value / (double)orig_dim);
         }
         if (plan.empty())
         {
             // 倍率模式固定单轮 run_scale；目标尺寸模式倍率 ≤ 1（如 --width 等于原宽）
             // 时计划为空，用最小原生档跑一轮再缩回目标（与旧行为一致）
             plan.push_back(opt.target_mode ? mi.scales.front() : opt.run_scale);
-        }
-
-        // 输出路径（单文件按 SR/直通分别命名；文件夹预构建）
-        std::wstring file_denoise_seg = opt.convert_only
-            ? std::wstring()
-            : (opt.denoise_auto ? (L"-n" + std::to_wstring(file_denoise)) : naming.denoise_seg);
-        path_t outpath;
-        if (single_file)
-        {
-            std::filesystem::path in = iu_fs_path(inpath);
-            // 序列化重命名：单文件输入的产物编号恒为 001（本目录只处理它一张）
-            const std::wstring stem = opt.sequence ? sequence_stem(1) : iu_fs_path_w(in.stem());
-            outpath = single_file_outpath(in, stem, naming, file_denoise_seg, file_fmt.ext, !use_engine,
-                                          opt.suffix, opt.convert_only);
-        }
-        else
-        {
-            const std::wstring name_denoise_seg =
-                product_denoise_seg(opt.suffix, !use_engine, denoise_per_file, file_denoise_seg);
-            outpath = dir_product_path(output_files[i], naming, name_denoise_seg, file_fmt.ext, !use_engine, opt.suffix,
-                                       opt.convert_only);
         }
 
         // 运行期守卫：产物名在跑前算不准的那几路由这里兜底，两条判据与跑前守卫同口径，
@@ -1250,13 +1272,13 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         if (collision_guard_enabled(opt.sequence, opt.delete_input))
         {
             const std::wstring key = canonical_path_key(outpath);
-            auto in_it = input_index.find(key);
-            if (in_it != input_index.end() && in_it->second != (size_t)i)
+            const ProductCollision collision = check_product_collision(key, (size_t)i, input_index, written);
+            if (collision == ProductCollision::AnotherInput)
             {
                 fail(false, "output path is another input file", outpath);
                 continue;
             }
-            if (written.find(key) != written.end())
+            if (collision == ProductCollision::AlreadyWritten)
             {
                 fail(false, "output path already written by another input", outpath);
                 continue;
@@ -1987,6 +2009,29 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     }
     const int run_scale = target_mode ? mi->scales.back() : (int)scale_arg;
 
+    // 运行期标量参数（工单 61）：构造一律具名赋值（工单 65），不依赖字段顺序
+    RunOptions opt = [&] {
+        RunOptions o;
+        o.format = format;
+        o.format_same = format_same;
+        o.quality = quality;
+        o.run_scale = run_scale;
+        o.target_mode = target_mode;
+        o.target_value = target_value;
+        o.target_is_width = target_is_width;
+        o.down_filter = down_filter;
+        o.denoise_auto = denoise_auto && !convert_only;
+        o.verbose = verbose != 0;
+        o.suffix = suffix;
+        o.delete_input = delete_input;
+        o.sequence = sequence;
+        o.convert_only = convert_only;
+        o.jpg_subsampling = jpg_subsampling;
+        o.png_keep_alpha = png_keep_alpha;
+        o.webp_lossless = webp_lossless;
+        return o;
+    }();
+
     // ---- 收集输入文件与输出路径 ----
     bool input_is_dir = path_is_directory(inputpath);
     const bool single_file = !input_is_dir;
@@ -1995,6 +2040,8 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
 
     std::vector<path_t> input_files;
     std::vector<path_t> output_files;
+    // AUTO 跑前探测结果（每输入一个档位，-1 = 未探测）；运行期直接复用
+    std::vector<int> probed_levels;
 
     auto ext_is_image = [](const path_t& ext) {
         // 工单 71：复用 encoder_of_input_extension 的扩展名集合（原先这里另拄一份）——
@@ -2044,17 +2091,22 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         // 关：目录名与产物名都不带任何段，逐文件档位只决定加载哪份权重、不进产物名，因此这一段不参与、
         // denoise_per_file 保持 false；开（文件）也要它，跑前撞车检查要用全批一致的档位段
         std::wstring dir_denoise_seg = denoise_seg;
+        probed_levels.assign(found.size(), -1);
         // 工单 71：AUTO 探测的格式参数用**本文件**的编码器（`-f same` 时跟随输入），
         // 与 run_files 的 alpha 口径一致（探测只影响 alpha 是否拍平，估计器只看 RGB）
-        if (denoise_auto && suffix != SUFFIX_NONE)
+        if (denoise_auto && !convert_only && suffix != SUFFIX_NONE)
         {
             auto probe_enc = [&](const path_t& p) {
                 return output_format_of(p, format_same, format).enc;
             };
-            int first_level = probe_denoise_level(iu_fs_path_w(found.front().first), probe_enc(iu_fs_path_w(found.front().first)));
+            const int first_level = probe_denoise_level(iu_fs_path_w(found.front().first), probe_enc(iu_fs_path_w(found.front().first)));
+            probed_levels[0] = first_level;
             bool uniform = true;
             for (size_t i = 1; i < found.size() && uniform; i++)
-                uniform = probe_denoise_level(iu_fs_path_w(found[i].first), probe_enc(iu_fs_path_w(found[i].first))) == first_level;
+            {
+                probed_levels[i] = probe_denoise_level(iu_fs_path_w(found[i].first), probe_enc(iu_fs_path_w(found[i].first)));
+                uniform = probed_levels[i] == first_level;
+            }
 
             denoise_per_file = !uniform;
             dir_denoise_seg = denoise_per_file ? L"-nX" : (L"-n" + std::to_wstring(first_level));
@@ -2105,37 +2157,33 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         const bool name_unknown_before_run = denoise_per_file || (suffix == SUFFIX_FILE && target_mode);
         if (collision_guard && !name_unknown_before_run)
         {
-            // 判据与 run_files 共用 product_denoise_seg；档位段取本批口径
-            // （非 AUTO 用 denoise_seg，AUTO 全批同档用 dir_denoise_seg）
-            const std::wstring guard_denoise_seg = product_denoise_seg(
-                suffix, false, denoise_per_file, denoise_auto ? dir_denoise_seg : denoise_seg);
-            auto product_path = [&](size_t i) {
-                return dir_product_path(output_files[i], naming, guard_denoise_seg,
-                                        output_format_of(input_files[i], format_same, format).ext,
-                                        false, suffix, convert_only);
-            };
             std::map<std::wstring, size_t, OrdinalLess> by_input;
             for (size_t i = 0; i < input_files.size(); i++)
                 by_input[canonical_path_key(input_files[i])] = i;
             std::map<std::wstring, size_t, OrdinalLess> by_product;
             for (size_t i = 0; i < output_files.size(); i++)
             {
-                const std::wstring key = canonical_path_key(product_path(i));
-                auto in_it = by_input.find(key);
-                auto out_it = by_product.find(key);
-                if (in_it != by_input.end() && in_it->second != i)
+                const OutputFormat fmt = output_format_of(input_files[i], format_same, format);
+                const int lvl = probed_levels[i] >= 0 ? probed_levels[i] : denoise_level;
+                const FilePlan plan = build_file_plan(output_files[i], 0, 0, lvl, fmt, naming, opt, false,
+                                                      denoise_per_file);
+                const std::wstring key = canonical_path_key(plan.outpath);
+                const ProductCollision collision = check_product_collision(key, i, by_input, by_product);
+                if (collision == ProductCollision::AnotherInput)
                 {
+                    const size_t other = by_input.find(key)->second;
                     log_err("output of %s would overwrite another input file: %s\n",
-                            iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[in_it->second]).c_str());
+                            iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[other]).c_str());
                     log_err("(with --suffix none/file the output keeps the original name, so same-name files of\n"
                             " different extensions in one directory collide; use --suffix both/folder or split them)\n");
                     return EXIT_PARAM;
                 }
-                if (out_it != by_product.end() && out_it->second != i)
+                if (collision == ProductCollision::AlreadyWritten)
                 {
+                    const size_t other = by_product.find(key)->second;
                     log_err("outputs of %s and %s are the same file: %s\n",
-                            iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[out_it->second]).c_str(),
-                            iu_to_utf8(product_path(i)).c_str());
+                            iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[other]).c_str(),
+                            iu_to_utf8(plan.outpath).c_str());
                     log_err("(two inputs with the same name but different extensions write to one output;\n"
                             " use \"-f same\" to keep each input's own format, or split them)\n");
                     return EXIT_PARAM;
@@ -2175,19 +2223,8 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     // 只转换不超分：不加载模型、不初始化推理，直接复用文件任务循环
     if (convert_only)
     {
-        RunOptions copt;
-        copt.format = format;
-        copt.quality = quality;
-        copt.convert_only = true;
-        copt.jpg_subsampling = jpg_subsampling;
-        copt.png_keep_alpha = png_keep_alpha;
-        copt.webp_lossless = webp_lossless;
-        copt.verbose = verbose != 0;
-        copt.suffix = suffix;
-        copt.delete_input = delete_input;
-        copt.sequence = sequence;
         return run_files<Waifu2xEngine>(nullptr, models_dir, *mi, input_files, output_files, single_file,
-                                        false, 0, naming, copt);
+                                        false, 0, probed_levels, naming, opt);
     }
 
     // ---- ncnn 初始化 ----
@@ -2274,27 +2311,10 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     // ---- 按架构创建引擎并执行循环 ----
     int rc = EXIT_OK;
 
-    const RunOptions opt = [&] {
-        RunOptions o;
-        o.format = format;
-        o.format_same = format_same;
-        o.quality = quality;
-        o.run_scale = run_scale;
-        o.target_mode = target_mode;
-        o.target_value = target_value;
-        o.target_is_width = target_is_width;
-        o.down_filter = down_filter;
-        o.tilesize = tilesize;
-        o.denoise_auto = denoise_auto;
-        o.verbose = verbose != 0;
-        o.suffix = suffix;
-        o.delete_input = delete_input;
-        o.sequence = sequence;
-        return o;
-    }();
+    opt.tilesize = tilesize;
     auto run_arch = [&](auto* engine) {
         return run_files(engine, models_dir, *mi, input_files, output_files, single_file, denoise_per_file,
-                         denoise_level, naming, opt);
+                         denoise_level, probed_levels, naming, opt);
     };
 
     if (mi->arch == "waifu2x")
