@@ -1,0 +1,65 @@
+<Window x:Class="ImageUpscaleGui.FormatConvertSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="格式转换设置" Width="430" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False">
+    <Window.Resources>
+        <Style TargetType="ComboBox">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Height" Value="28"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Height" Value="26"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+    <StackPanel Margin="16">
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+            <TextBlock Text="目标格式：" VerticalAlignment="Center" Width="96"/>
+            <ComboBox x:Name="TargetFormatBox" Width="140" SelectionChanged="OnTargetFormatChanged"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+            <TextBlock Text="转换完成后：" VerticalAlignment="Center" Width="96"/>
+            <CheckBox x:Name="ClearInputCheck" Content="清空输入文件" VerticalAlignment="Center"/>
+        </StackPanel>
+        <GroupBox x:Name="JpgGroup" Header="JPG 设置" Padding="10" Margin="0,6,0,0">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="质量（0–100）：" VerticalAlignment="Center" Width="120"/>
+                    <TextBox x:Name="JpgQualityInput" Width="64" Text="90"
+                             TextChanged="OnJpgQualityChanged" LostFocus="OnJpgQualityLostFocus"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="二次采样系数：" VerticalAlignment="Center" Width="120"/>
+                    <ComboBox x:Name="JpgSubsamplingBox" Width="210"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+        <GroupBox x:Name="PngGroup" Header="PNG 设置" Padding="10" Margin="0,6,0,0" Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="保留透明通道：" VerticalAlignment="Center" Width="120"/>
+                <ComboBox x:Name="PngAlphaBox" Width="120"/>
+            </StackPanel>
+        </GroupBox>
+        <GroupBox x:Name="WebpGroup" Header="WebP 设置" Padding="10" Margin="0,6,0,0" Visibility="Collapsed">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="质量（0–100）：" VerticalAlignment="Center" Width="120"/>
+                    <TextBox x:Name="WebpQualityInput" Width="64" Text="90"
+                             TextChanged="OnWebpQualityChanged" LostFocus="OnWebpQualityLostFocus"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="无损：" VerticalAlignment="Center" Width="120"/>
+                    <ComboBox x:Name="WebpLosslessBox" Width="120" SelectionChanged="OnWebpLosslessChanged"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="确定" Width="80" Height="28" IsDefault="True" Click="OnOk"/>
+            <Button Content="取消" Width="80" Height="28" Margin="8,0,0,0" IsCancel="True" Click="OnCancel"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

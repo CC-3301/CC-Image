@@ -101,4 +101,52 @@ RETURN:
     return ret;
 }
 
+// 无损编码（alpha 保留）；返回值语义同 webp_save
+int webp_save_lossless(const wchar_t* filepath, int w, int h, int c, const unsigned char* pixeldata)
+{
+    int ret = 0;
+
+    uint8_t* output = 0;
+    size_t length = 0;
+
+    FILE* fp = 0;
+
+    if (c == 3)
+    {
+        length = WebPEncodeLosslessRGB(pixeldata, w, h, w * 3, &output);
+    }
+    else if (c == 4)
+    {
+        length = WebPEncodeLosslessRGBA(pixeldata, w, h, w * 4, &output);
+    }
+    else
+    {
+        // 不支持的通道数
+    }
+
+    if (length == 0)
+        goto RETURN;
+
+    fp = iu_fopen(path_t(filepath), "wb");
+    if (!fp)
+    {
+        ret = -1;
+        goto RETURN;
+    }
+
+    if (fwrite(output, 1, length, fp) != length)
+    {
+        ret = -1;
+        goto RETURN;
+    }
+
+    ret = 1;
+
+RETURN:
+    if (output) WebPFree(output);
+    if (fp) fclose(fp);
+
+    return ret;
+}
+
 #endif // WEBP_IMAGE_H

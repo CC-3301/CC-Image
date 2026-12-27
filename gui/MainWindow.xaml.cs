@@ -94,6 +94,9 @@ public partial class MainWindow : Window
     // 序列化重命名开关的用户选择（true = 开）。setting.ini 键 LastSeqRename，缺键/非法值回退「关」。
     // 语义：产物名主干换成按现有文件名自然序发的 001/002/…，源文件名不变
     private bool _sequenceRename = SettingsStore.DefaultSequenceRename;
+    // 格式转换：勾选状态与设置窗口各项（构造函数读定，退出时无条件写回）
+    private bool _convertOnly;
+    private FormatConvertSettings _convertSettings = new();
 
     public MainWindow()
     {
@@ -140,6 +143,20 @@ public partial class MainWindow : Window
         // 本控件在 OnClosing 是无条件写回，而 RestoreSettings 在 models 缺失/清单为空时早退，
         // 只在那里赋值会让「关窗写回」拿 -1（未选中）或初值把用户存的 png/webp/same 抹成 jpg
         FormatBox.SelectedIndex = SettingsStore.OutputFormatIndexFrom(s.OutputExt);
+        // 格式转换设置与勾选状态同理在构造函数读定（OnClosing 无条件写回）
+        _convertOnly = s.ConvertOnly;
+        _convertSettings = new FormatConvertSettings
+        {
+            TargetFormat = s.ConvertTargetFormat,
+            ClearInput = s.ConvertClearInput,
+            JpgQuality = s.ConvertJpgQuality,
+            JpgSubsampling = s.ConvertJpgSubsampling,
+            PngKeepAlpha = s.ConvertPngKeepAlpha,
+            WebpQuality = s.ConvertWebpQuality,
+            WebpLossless = s.ConvertWebpLossless,
+        };
+        ConvertOnlyCheck.IsChecked = _convertOnly;
+        ApplyConvertOnlyState();
         // 工单 49：降噪记忆初值 —— 与后缀开关同理（RestoreSettings 在 models 缺失时早退，
         // 若只在那里读，“退出时写回”会拿初值把用户存的档位抹成默认）
         _denoiseGlobal = s.Denoise;
@@ -395,26 +412,26 @@ public partial class MainWindow : Window
             InputBox.Text = dlg.FileName;
     }
 
+    // 窗口级隧道拖拽事件：先于输入框、下拉、文本框、日志框等子控件接收，只拦截文件拖放
     private void OnDragOver(object sender, DragEventArgs e) => HandleDragOver(e);
 
     private void OnDrop(object sender, DragEventArgs e) => HandleDrop(e);
 
-    // 工单 11：输入框自身接受拖放（TextBox 内建处理会吞掉冒泡事件，用隧道事件拦截）
-    private void OnInputPreviewDragOver(object sender, DragEventArgs e) => HandleDragOver(e);
-
-    private void OnInputPreviewDrop(object sender, DragEventArgs e) => HandleDrop(e);
-
     private static void HandleDragOver(DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+            return;
+        e.Effects = DragDropEffects.Copy;
         e.Handled = true;
     }
 
     private void HandleDrop(DragEventArgs e)
     {
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
             InputBox.Text = files[0];
-        e.Handled = true;
+            e.Handled = true;
+        }
     }
 
     private async void OnStart(object sender, RoutedEventArgs e)
@@ -425,9 +442,17 @@ public partial class MainWindow : Window
             MessageBox.Show("请先选择有效的输入文件或文件夹", "提示");
             return;
         }
-        var m = _models[ModelBox.SelectedIndex];
-        // 工单 27：参数走数组（P/Invoke wchar_t**），无需引号转义；--models-dir 由 GUI 显式传入
-        var args = new List<string> { "-i", input, "-m", m.Id, "--models-dir", _modelsDir };
+        var convertOnly = _convertOnly;
+        var m = convertOnly ? null : _models[ModelBox.SelectedIndex];
+        // 参数走数组（P/Invoke wchar_t**），无需引号转义；超分模式下 --models-dir 由 GUI 显式传入
+        var args = new List<string> { "-i", input };
+        if (!convertOnly)
+        {
+            args.Add("-m");
+            args.Add(m.Id);
+            args.Add("--models-dir");
+            args.Add(_modelsDir);
+        }
         // 添加后缀四态：段落在输出文件夹名还是产物文件名上（引擎侧 --no-rename 是 none 的同义写法）
         args.Add("--suffix");
         args.Add(_addSuffix);
@@ -438,53 +463,19 @@ public partial class MainWindow : Window
         if (_sequenceRename)
             args.Add("--sequence");
 
-        if (ModeScale.IsChecked == true)
-        {
-            if (ScaleBox.SelectedItem == null) { MessageBox.Show("请选择倍率", "提示"); return; }
-            args.Add("-s");
-            args.Add(ScaleBox.SelectedItem.ToString());
-        }
-        else if (ModeWidth.IsChecked == true)
-        {
-            if (!int.TryParse(WidthBox.Text, out var w) || w <= 0) { MessageBox.Show("请输入有效的目标宽度", "提示"); return; }
-            args.Add("--width");
-            args.Add(w.ToString());
-        }
-        else
-        {
-            if (!int.TryParse(HeightBox.Text, out var h) || h <= 0) { MessageBox.Show("请输入有效的目标高度", "提示"); return; }
-            args.Add("--height");
-            args.Add(h.ToString());
-        }
-
-        // 降噪：自动 → auto；无 → none；低/中/高 → low/mid/high（工单 22/23/24）
-        // 工单 41：按登记的档位取名（pro 只有 自动/无/高，序号 2 是“高”而非“低”）
-        // 工单 49：档位 → token 走 SettingsStore 的单一定义来源表（与记忆槽、Load 校验同一份）
-        var dSel = DenoiseBox.SelectedIndex;
-        var dLvl = (dSel >= 0 && dSel < _denoiseLevels.Count) ? _denoiseLevels[dSel] : -1;
-        args.Add("--denoise");
-        args.Add(SettingsStore.DenoiseTokenOfLevel(dLvl));
-
-        // 工单 42：降采样滤镜（只在缩小路径生效；倍率模式下引擎忽略该参数）
-        args.Add("--down-filter");
-        args.Add(SettingsStore.DownFilterTokenAt(DownFilterBox.SelectedIndex));
-
-        // 工单 71：输出格式取 token（下拉第 4 项「与输入格式相同」= same）
-        var fmtToken = SettingsStore.OutputFormatTokenAt(FormatBox.SelectedIndex);
-        args.Add("-f");
-        args.Add(fmtToken);
-        // 质量参数只对 jpg/webp 生效（PNG 无损忽略它）；「与输入格式相同」时格式逐文件才定，
-        // 故照样传 -q —— 落到 PNG 的那几个文件引擎会忽略它
-        if (fmtToken != "png")
-        {
-            args.Add("-q");
-            args.Add(_quality.ToString());
-        }
+        if (convertOnly)
+            AppendConvertArgs(args);
+        else if (!AppendUpscaleArgs(args))
+            return;
         args.Add("-v"); // 逐文件明细（stderr）
 
-        Log($"开始：{Path.GetFileName(input)}（{m.Display}）");
+        if (convertOnly)
+            Log($"开始：{Path.GetFileName(input)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）");
+        else
+            Log($"开始：{Path.GetFileName(input)}（{m.Display}）");
 
         StartButton.IsEnabled = false;
+        CancelButton.IsEnabled = true;
         Progress.Value = 0;
         ProgressText.Text = "";
         LogBox.Clear();
@@ -555,7 +546,12 @@ public partial class MainWindow : Window
             }));
 
         StartButton.IsEnabled = true;
+        CancelButton.IsEnabled = false;
         _etaStopwatch.Stop();
+
+        // 退出码 4 = 已取消：进度文字显示「已取消」，已完成进度值保持显示
+        if (exitCode == 4)
+            ProgressText.Text = "已取消";
 
         // 工单 15：异常退出码（如 0xC0000005）翻译为崩溃提示
         var summary = exitCode switch
@@ -564,14 +560,128 @@ public partial class MainWindow : Window
             1 => "失败：参数错误",
             2 => "失败：模型或推理错误",
             3 => "失败：文件读取/写入错误",
+            4 => "已取消",
             _ => $"失败：引擎异常崩溃（退出码 {exitCode}）"
         };
         Log($"引擎退出码 {exitCode} —— {summary}");
-        // 工单 26：任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation）；汇总在日志区
+        // 清空输入文件：仅转换模式生效，任务结束（成功/部分失败/取消）后清空输入，不删源文件
+        if (convertOnly && _convertSettings.ClearInput)
+            InputBox.Text = "";
+        // 工单 26：任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation；取消不提示）；汇总在日志区
         if (exitCode == 0)
             SystemSounds.Asterisk.Play();
-        else
+        else if (exitCode != 4)
             SystemSounds.Exclamation.Play();
+    }
+
+    // 超分模式参数（模型、尺寸模式、降噪、降采样滤镜、输出格式与质量）；返回 false 表示输入校验失败
+    private bool AppendUpscaleArgs(List<string> args)
+    {
+        if (ModeScale.IsChecked == true)
+        {
+            if (ScaleBox.SelectedItem == null) { MessageBox.Show("请选择倍率", "提示"); return false; }
+            args.Add("-s");
+            args.Add(ScaleBox.SelectedItem.ToString());
+        }
+        else if (ModeWidth.IsChecked == true)
+        {
+            if (!int.TryParse(WidthBox.Text, out var w) || w <= 0) { MessageBox.Show("请输入有效的目标宽度", "提示"); return false; }
+            args.Add("--width");
+            args.Add(w.ToString());
+        }
+        else
+        {
+            if (!int.TryParse(HeightBox.Text, out var h) || h <= 0) { MessageBox.Show("请输入有效的目标高度", "提示"); return false; }
+            args.Add("--height");
+            args.Add(h.ToString());
+        }
+
+        // 降噪：自动 → auto；无 → none；低/中/高 → low/mid/high
+        var dSel = DenoiseBox.SelectedIndex;
+        var dLvl = (dSel >= 0 && dSel < _denoiseLevels.Count) ? _denoiseLevels[dSel] : -1;
+        args.Add("--denoise");
+        args.Add(SettingsStore.DenoiseTokenOfLevel(dLvl));
+
+        // 降采样滤镜（只在缩小路径生效；倍率模式下引擎忽略该参数）
+        args.Add("--down-filter");
+        args.Add(SettingsStore.DownFilterTokenAt(DownFilterBox.SelectedIndex));
+
+        // 输出格式取 token（下拉第 4 项「与输入格式相同」= same）
+        var fmtToken = SettingsStore.OutputFormatTokenAt(FormatBox.SelectedIndex);
+        args.Add("-f");
+        args.Add(fmtToken);
+        // 质量参数只对 jpg/webp 生效（PNG 无损忽略它）；「与输入格式相同」时格式逐文件才定，
+        // 故照样传 -q —— 落到 PNG 的那几个文件引擎会忽略它
+        if (fmtToken != "png")
+        {
+            args.Add("-q");
+            args.Add(_quality.ToString());
+        }
+        return true;
+    }
+
+    // 只转换不超分模式参数：目标格式与对应编码设置；不传模型、尺寸模式与降噪
+    private void AppendConvertArgs(List<string> args)
+    {
+        args.Add("--convert-only");
+        args.Add("-f");
+        args.Add(_convertSettings.TargetFormat);
+        if (_convertSettings.TargetFormat == "jpg")
+        {
+            args.Add("-q");
+            args.Add(_convertSettings.JpgQuality.ToString());
+            args.Add("--subsampling");
+            args.Add(_convertSettings.JpgSubsampling);
+        }
+        else if (_convertSettings.TargetFormat == "png")
+        {
+            args.Add("--png-alpha");
+            args.Add(_convertSettings.PngKeepAlpha ? "keep" : "white");
+        }
+        else if (_convertSettings.WebpLossless)
+        {
+            args.Add("--webp-lossless");
+        }
+        else
+        {
+            args.Add("-q");
+            args.Add(_convertSettings.WebpQuality.ToString());
+        }
+    }
+
+    private static string ConvertFormatLabel(string fmt)
+        => fmt switch { "png" => "PNG", "webp" => "WebP", _ => "JPG" };
+
+    // 勾选「只转换不超分」：模型、尺寸模式、降噪与输出四组灰置；文件处理栏照常可用
+    private void OnConvertOnlyChanged(object sender, RoutedEventArgs e)
+    {
+        _convertOnly = ConvertOnlyCheck.IsChecked == true;
+        ApplyConvertOnlyState();
+    }
+
+    private void ApplyConvertOnlyState()
+    {
+        var enabled = !_convertOnly;
+        ModelGroup.IsEnabled = enabled;
+        SizeModeGroup.IsEnabled = enabled;
+        DenoiseOutputGroup.IsEnabled = enabled;
+    }
+
+    // 「设置…」：模态窗口；确定才写回，取消/关窗丢弃本次改动
+    private void OnConvertSettings(object sender, RoutedEventArgs e)
+    {
+        var dlg = new FormatConvertSettingsWindow(_convertSettings) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _convertSettings = dlg.Result;
+        }
+    }
+
+    // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
+    private void OnCancel(object sender, RoutedEventArgs e)
+    {
+        CancelButton.IsEnabled = false;
+        EngineClient.RequestCancel();
     }
 
     // 工单 17：日志为可复制、自动换行的只读文本
@@ -611,6 +721,16 @@ public partial class MainWindow : Window
 
         // 序列化重命名开关（同样与模型无关）
         s.SequenceRename = _sequenceRename;
+
+        // 格式转换：勾选状态与设置窗口各项（同样与模型无关）
+        s.ConvertOnly = _convertOnly;
+        s.ConvertTargetFormat = _convertSettings.TargetFormat;
+        s.ConvertClearInput = _convertSettings.ClearInput;
+        s.ConvertJpgQuality = _convertSettings.JpgQuality;
+        s.ConvertJpgSubsampling = _convertSettings.JpgSubsampling;
+        s.ConvertPngKeepAlpha = _convertSettings.PngKeepAlpha;
+        s.ConvertWebpQuality = _convertSettings.WebpQuality;
+        s.ConvertWebpLossless = _convertSettings.WebpLossless;
 
         // 工单 49：降噪记忆 —— 全局槽写当前值，独立槽按已加载模型清单生成（没被用户碰过的模型
         // 写其默认档，键因此在 setting.ini 里总是可见）；键名按 ini 语法回读
@@ -654,6 +774,15 @@ public class SettingsStore
     public bool DeleteInput = DefaultDeleteInput;
     // 序列化重命名开关（true = 开；setting.ini 键 LastSeqRename）
     public bool SequenceRename = DefaultSequenceRename;
+    // 格式转换：勾选状态与设置窗口各项（默认值见格式转换分册）
+    public bool ConvertOnly;
+    public string ConvertTargetFormat = "jpg"; // jpg | png | webp
+    public bool ConvertClearInput;
+    public int ConvertJpgQuality = 90;
+    public string ConvertJpgSubsampling = "420"; // 420 | 422 | 444
+    public bool ConvertPngKeepAlpha = true;
+    public int ConvertWebpQuality = 90;
+    public bool ConvertWebpLossless;
     // 工单 49：降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
     // DenoiseByModel 是档位不齐的模型各自的独立槽（LastDenoise_<modelId>；无键 = 无记录 → 回退默认档）
     public int Denoise = -1;
@@ -813,6 +942,16 @@ public class SettingsStore
             s.DeleteInput = map.TryGetValue("LastDeleteInput", out v) ? v == "1" : DefaultDeleteInput;
             // 序列化重命名：同样只认 "1" 为开，缺键 / 非法值回退默认**关**
             s.SequenceRename = map.TryGetValue("LastSeqRename", out v) ? v == "1" : DefaultSequenceRename;
+            // 格式转换：开关只认 "1" 为开；目标格式/二次采样系数按合法取值校验；质量 0-100
+            s.ConvertOnly = map.TryGetValue("LastConvertOnly", out v) && v == "1";
+            s.ConvertTargetFormat = map.TryGetValue("LastConvertTargetFormat", out v) && v is "jpg" or "png" or "webp" ? v : "jpg";
+            s.ConvertClearInput = map.TryGetValue("LastConvertClearInput", out v) && v == "1";
+            s.ConvertJpgQuality = TryQuality(map, "LastConvertJpgQuality", 90);
+            s.ConvertJpgSubsampling = map.TryGetValue("LastConvertJpgSubsampling", out v) && v is "420" or "422" or "444" ? v : "420";
+            // 保留透明通道默认开：只有明确写 "0" 才算关
+            s.ConvertPngKeepAlpha = !(map.TryGetValue("LastConvertPngKeepAlpha", out v) && v == "0");
+            s.ConvertWebpQuality = TryQuality(map, "LastConvertWebpQuality", 90);
+            s.ConvertWebpLossless = map.TryGetValue("LastConvertWebpLossless", out v) && v == "1";
 
             // 工单 49：降噪记忆（全局槽缺键/非法值 → 默认「自动」；独立槽的非法条目丢弃 → 该模型回退默认档）
             s.Denoise = map.TryGetValue("LastDenoise", out v) ? DenoiseLevelOfToken(v) : -1;
@@ -845,6 +984,10 @@ public class SettingsStore
     private static int TryPositiveInt(Dictionary<string, string> map, string key)
         => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n > 0 ? n : 0;
 
+    // 质量参数按 0–100 校验，越界/非法回退默认值
+    private static int TryQuality(Dictionary<string, string> map, string key, int fallback)
+        => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n >= 0 && n <= 100 ? n : fallback;
+
     public static void Save(SettingsStore s)
     {
         try
@@ -861,6 +1004,14 @@ public class SettingsStore
             sb.AppendLine($"LastAddSuffix={s.AddSuffix}");
             sb.AppendLine($"LastDeleteInput={(s.DeleteInput ? 1 : 0)}");
             sb.AppendLine($"LastSeqRename={(s.SequenceRename ? 1 : 0)}");
+            sb.AppendLine($"LastConvertOnly={(s.ConvertOnly ? 1 : 0)}");
+            sb.AppendLine($"LastConvertTargetFormat={s.ConvertTargetFormat}");
+            sb.AppendLine($"LastConvertClearInput={(s.ConvertClearInput ? 1 : 0)}");
+            sb.AppendLine($"LastConvertJpgQuality={s.ConvertJpgQuality}");
+            sb.AppendLine($"LastConvertJpgSubsampling={s.ConvertJpgSubsampling}");
+            sb.AppendLine($"LastConvertPngKeepAlpha={(s.ConvertPngKeepAlpha ? 1 : 0)}");
+            sb.AppendLine($"LastConvertWebpQuality={s.ConvertWebpQuality}");
+            sb.AppendLine($"LastConvertWebpLossless={(s.ConvertWebpLossless ? 1 : 0)}");
             // 工单 49：降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）
             sb.AppendLine($"LastDenoise={DenoiseTokenOfLevel(s.Denoise)}");
             foreach (var kv in s.DenoiseByModel.OrderBy(kv => kv.Key, StringComparer.Ordinal))
@@ -891,6 +1042,9 @@ internal static class EngineApi
     public static extern int iu_run(int argc,
         [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
         LineCb outCb, LineCb errCb, IntPtr user);
+
+    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern void iu_request_cancel();
 }
 
 public static class EngineClient
@@ -982,6 +1136,17 @@ public static class EngineClient
             onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run 导出）");
             return -1;
         }
+    }
+
+    // 取消当前运行中的任务（引擎在检查点自查；可在任意线程调用）
+    public static void RequestCancel()
+    {
+        try
+        {
+            EngineApi.iu_request_cancel();
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
     }
 
     private static string CleanLine(IntPtr p)

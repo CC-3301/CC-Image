@@ -41,5 +41,6 @@ SOFTWARE.
 - 其余依赖以其自身许可证声明：
   - **Tencent/ncnn**（BSD 3-Clause，git submodule）
   - **webmproject/libwebp**（BSD 3-Clause，git submodule）
+  - **libjpeg-turbo**（IJG License + Modified BSD 3-Clause，git submodule）：格式转换模式的 JPG 编码
 
 打包模型（models/，不入库）的来源与许可见 README.md「模型获取」一节的许可出处表。

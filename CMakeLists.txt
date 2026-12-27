@@ -209,6 +209,50 @@ option(WEBP_ENABLE_SWAP_16BIT_CSP "" OFF)
 
 add_subdirectory(engine/third_party/libwebp)
 
+# ---- libjpeg-turbo（静态，仅格式转换模式的 JPG 编码） ----
+# 上游明确不支持 add_subdirectory 集成，按它的建议用 ExternalProject 单独构建后安装到构建目录
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/third_party/libjpeg-turbo/CMakeLists.txt")
+    message(FATAL_ERROR "libjpeg-turbo submodule missing! run: git submodule update --init --recursive")
+endif()
+include(ExternalProject)
+set(IU_JPEG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/engine/third_party/libjpeg-turbo")
+set(IU_JPEG_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-build")
+set(IU_JPEG_INSTALL_DIR "${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-install")
+if(MSVC)
+    # 与主工程一致的静态 CRT（/MT）
+    set(IU_JPEG_LIB "${IU_JPEG_INSTALL_DIR}/lib/jpeg-static.lib")
+    set(IU_JPEG_RUNTIME_ARGS
+        -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+        -DCMAKE_POLICY_DEFAULT_CMP0091=NEW)
+else()
+    set(IU_JPEG_LIB "${IU_JPEG_INSTALL_DIR}/lib/libjpeg.a")
+    set(IU_JPEG_RUNTIME_ARGS)
+endif()
+ExternalProject_Add(iu_libjpeg_turbo
+    SOURCE_DIR "${IU_JPEG_SRC_DIR}"
+    BINARY_DIR "${IU_JPEG_BUILD_DIR}"
+    INSTALL_DIR "${IU_JPEG_INSTALL_DIR}"
+    CMAKE_ARGS
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_GENERATOR=${CMAKE_GENERATOR}
+        -DENABLE_SHARED=OFF
+        -DENABLE_STATIC=ON
+        -DWITH_TURBOJPEG=OFF
+        -DWITH_TOOLS=OFF
+        -DWITH_TESTS=OFF
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -DCMAKE_INSTALL_PREFIX=${IU_JPEG_INSTALL_DIR}
+        ${IU_JPEG_RUNTIME_ARGS}
+    BUILD_BYPRODUCTS "${IU_JPEG_LIB}"
+    UPDATE_COMMAND ""
+    TEST_COMMAND "")
+file(MAKE_DIRECTORY "${IU_JPEG_INSTALL_DIR}/include")
+add_library(iu_jpeg STATIC IMPORTED GLOBAL)
+set_target_properties(iu_jpeg PROPERTIES
+    IMPORTED_LOCATION "${IU_JPEG_LIB}"
+    INTERFACE_INCLUDE_DIRECTORIES "${IU_JPEG_INSTALL_DIR}/include")
+add_dependencies(iu_jpeg iu_libjpeg_turbo)
+
 # ---- 引擎 exe ----
 image_upscale_add_shader(engine/src/waifu2x_preproc.comp)
 image_upscale_add_shader(engine/src/waifu2x_postproc.comp)
@@ -277,6 +321,7 @@ target_link_libraries(iu_engine PRIVATE
     ncnn
     webp
     sharpyuv
+    iu_jpeg
     Threads::Threads
     # StrCmpLogicalW（序列化重命名的排序口径 = 资源管理器的自然序）在 shlwapi 里
     $<$<CXX_COMPILER_ID:MSVC>:shlwapi>
