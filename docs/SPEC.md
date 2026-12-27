@@ -3,7 +3,7 @@ Status: ready-for-agent
 # Spec：Image-Upscale —— 取消处理 / 格式转换 / 全局拖拽输入
 
 > 权威版本：本文件（全局约定、测试与范围）+ `docs/spec/cancel.md`（取消处理）+ `docs/spec/format-conversion.md`（格式转换）+ `docs/spec/drag-drop.md`（全局拖拽输入）。
-> 跟踪面：本仓 GitHub Issues（`CC-3301/Image-Upscale`，见 `docs/agents/issue-tracker.md`）；UI 预览在 `.scratch/format-convert/preview.html`。
+> 跟踪面：本仓 GitHub Issues（`CC-3301/Image-Upscale`，见 `docs/agents/issue-tracker.md`）。
 > 本文件只记决定与约束；实现细节看代码与 KDoc，术语以仓库根 `GLOSSARY.md` 为准。
 > 相关决策：`docs/adr/0003-libjpeg-turbo-for-format-conversion.md`、`docs/adr/0004-engine-cancel-and-convert-only.md`。
 
@@ -83,7 +83,7 @@ Status: ready-for-agent
 
 ## Further Notes
 
-- UI 预览已确认：`.scratch/format-convert/preview.html`（含主窗口与格式转换设置窗口的交互演示）。
+- UI 预览为临时文件，不随仓库保存。
 - 实施顺序建议：引擎取消契约 → 引擎只转换模式与 libjpeg-turbo → GUI 取消与布局 → 格式转换设置窗口与转换模式接线 → 清空输入文件与持久化 → 全局拖拽 → 双平台构建/测试/便携包验证与人工验收。
 - libjpeg-turbo 子模块需获取与接入，Windows 需完成引擎构建与便携打包验证；Linux 侧同步构建与回归。
 - 本规格确认后先落文档，再开始编码。
