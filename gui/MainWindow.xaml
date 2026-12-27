@@ -1,11 +1,10 @@
 <!-- 工单 31：Title 运行时以 csproj 版本号重设，此处为设计器回退值 -->
-<!-- 工单 67：MinHeight 540 → 570 —— 新增「文件处理」栏占 74px，540 时日志框底部被切 12px
-     （实测：540 → 切 12px；560 → 余 8px；570 → 余 14px）。MinWidth 780 不变 -->
+<!-- 新增「格式转换」栏占一栏高度（约 74px）：默认高度 660 → 734、最小高度 570 → 644，MinWidth 780 不变 -->
 <Window x:Class="ImageUpscaleGui.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ImageUpscale 图像超分" Height="660" Width="920"
-        MinWidth="780" MinHeight="570"
+        Title="ImageUpscale 图像超分" Height="734" Width="920"
+        MinWidth="780" MinHeight="644"
         AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver" Closing="OnClosing"
         SizeChanged="OnWindowSizeChanged">
     <Window.Resources>
@@ -23,20 +22,19 @@
     </Window.Resources>
     <Grid Margin="14">
         <Grid.RowDefinitions>
-        <!-- 行序 = 栏序（工单 67）：0 输入 / 1 模型 / 2 尺寸模式 / 3 降噪与输出 / 4 文件处理 /
-             5 开始 / 6 分隔条 / 7 日志（* 吸收剩余高度）。**行数与下面各 Grid.Row 值必须严格一一对应**：
-             多一张或少一张定义就整列错位（Row 4 空着 → 开始落进分隔条的行、分隔条占住 MinHeight=42 的行、
-             日志落进 Auto 行不再撑开）—— 实测症状：日志框只剩 MinHeight 80、底部一大片空白、
-             与「开始处理」之间的间隔凭空多了 40px（工单 67 实施时真踩过，见票面 Comments） -->
+        <!-- 行序 = 栏序：0 输入 / 1 模型 / 2 尺寸模式 / 3 降噪与输出 / 4 文件处理 / 5 格式转换 /
+             6 开始 / 7 分隔条 / 8 日志（* 吸收剩余高度）。**行数与下面各 Grid.Row 值必须严格一一对应**：
+             多一张或少一张定义就整列错位（日志会落进 Auto 行不再撑开） -->
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <!-- 工单 18：分隔条拖动到极限不得把「开始」按钮挤掉 -->
+            <RowDefinition Height="Auto"/>
+            <!-- 分隔条拖动到极限不得把「开始」按钮挤掉 -->
             <RowDefinition Height="Auto" MinHeight="42"/>
             <RowDefinition Height="Auto"/>
-            <!-- 工单 18：日志区（上限 = 60% 窗口高度，由 OnWindowSizeChanged 设定；下限见 GroupBox MinHeight） -->
+            <!-- 日志区（上限 = 60% 窗口高度，由 OnWindowSizeChanged 设定；下限见 GroupBox MinHeight） -->
             <RowDefinition x:Name="LogRow" Height="*"/>
         </Grid.RowDefinitions>
 
@@ -54,7 +52,7 @@
              工单 42 实测："Catmull-Rom"在 100px 下被裁；实测控件自身开销 28px + 文字 76.1px（微软雅黑 UI 12px）= 104.1px，
              故下拉宽度定为 106px（115 嫌宽、100 裁字）；工单 67：标签左 margin 16 → 20（统一口径，
              实测 524px ≤ 可用宽 720px（口径见「降噪与输出」注释）→ 不换行 -->
-        <GroupBox Grid.Row="1" Header="模型" Padding="8" Margin="0,0,0,8">
+        <GroupBox x:Name="ModelGroup" Grid.Row="1" Header="模型" Padding="8" Margin="0,0,0,8">
             <WrapPanel>
                 <ComboBox x:Name="ModelBox" Width="320" SelectionChanged="OnModelChanged"/>
                 <TextBlock Text="降采样方式：" VerticalAlignment="Center" Margin="20,0,0,0"/>
@@ -69,7 +67,7 @@
              工单 53：两个单选文案写全「指定宽度 / 指定高度」（各 +1 字 = +12px）。
              实测口径同下方「降噪与输出」注释（780×570 窗口 = MinWidth×MinHeight、UIAutomation 读子控件矩形）：
              改前该行 457px；改后 481px ≤ 可用宽 720px（余 239px）→ 单行不换行，MinWidth 780 不变。 -->
-        <GroupBox Grid.Row="2" Header="尺寸模式" Padding="8" Margin="0,0,0,8">
+        <GroupBox x:Name="SizeModeGroup" Grid.Row="2" Header="尺寸模式" Padding="8" Margin="0,0,0,8">
             <WrapPanel>
                 <RadioButton x:Name="ModeScale" GroupName="sizemode" IsChecked="True"
                              Content="倍率" VerticalAlignment="Center"/>
@@ -103,7 +101,7 @@
                （同一口径）；工单 67 把末组挪到「文件处理」栏并统一间距后降到 532px。
              控件宽：降噪下拉 90px、输出格式下拉 118px（由字最长的一项「与输入格式相同」决定）、
                输出质量输入框 48px —— 不强制同宽（同宽会让「输出格式」裁字或让降噪下拉过宽） -->
-        <GroupBox Grid.Row="3" Header="降噪与输出" Padding="8" Margin="0,0,0,8">
+        <GroupBox x:Name="DenoiseOutputGroup" Grid.Row="3" Header="降噪与输出" Padding="8" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="降噪：" VerticalAlignment="Center"/>
@@ -159,9 +157,19 @@
             </StackPanel>
         </GroupBox>
 
-        <!-- 开始（工单 67：下 margin 8 → 2 —— 按钮下方还有分隔条行占 6px，2 + 6 = 8 才与上方
-             （「文件处理」栏的 bottom margin 8）等宽；改前实测 上 8px / 下 14px） -->
-        <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,0,0,2">
+        <!-- 格式转换：勾选「只转换不超分」后模型、尺寸模式、降噪与输出四组灰置；
+             文件处理栏照常可用；不设下拉、不显示状态说明文字 -->
+        <GroupBox Grid.Row="5" Header="格式转换" Padding="8" Margin="0,0,0,8">
+            <StackPanel Orientation="Horizontal">
+                <CheckBox x:Name="ConvertOnlyCheck" Content="只转换不超分"
+                          VerticalAlignment="Center" Checked="OnConvertOnlyChanged" Unchecked="OnConvertOnlyChanged"/>
+                <Button x:Name="ConvertSettingsButton" Content="设置…" Margin="8,0,0,0"
+                        Padding="10,0" Height="26" Click="OnConvertSettings"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- 开始（下 margin 2 + 分隔条行 6px = 与上方栏 bottom margin 8 等宽） -->
+        <StackPanel Grid.Row="6" Orientation="Horizontal" Margin="0,0,0,2">
             <Button x:Name="StartButton" Content="开始处理" Width="140" Height="34"
                     FontSize="14" Click="OnStart"/>
             <Button x:Name="CancelButton" Content="取消" Width="100" Height="34"
@@ -171,11 +179,11 @@
             <TextBlock x:Name="ProgressText" Margin="10,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
 
-        <!-- 日志（工单 18：分隔条可调高度；工单 17：TextBox 可复制、自动换行） -->
-        <GridSplitter Grid.Row="6" Height="6" HorizontalAlignment="Stretch"
+        <!-- 日志（分隔条可调高度；TextBox 可复制、自动换行） -->
+        <GridSplitter Grid.Row="7" Height="6" HorizontalAlignment="Stretch"
                       VerticalAlignment="Center" ResizeBehavior="PreviousAndNext"
                       Background="Transparent"/>
-        <GroupBox Grid.Row="7" Header="日志" Padding="4" MinHeight="80">
+        <GroupBox Grid.Row="8" Header="日志" Padding="4" MinHeight="80">
             <!-- 工单 34：日志文本显式顶对齐；工单 35：字体继承全局默认（与其余 UI 同源，中文为微软雅黑），字号 16（v0.2.4 由 14 上调） -->
             <TextBox x:Name="LogBox" FontSize="16" VerticalContentAlignment="Top"
                      IsReadOnly="True" TextWrapping="Wrap"
