@@ -925,23 +925,16 @@ static bool is_direct_resize(bool target_mode, bool target_is_width, int target_
 }
 
 // 产物路径的唯一公式：out_base 已去掉扩展名（单文件为输入同目录 + 主干，目录为预构建的产物主干）。
-// 单文件与目录、转换与超分、后缀四态都收口到这里；file_denoise_seg 为本文件解析出的降噪段。
+// 单文件与目录、超分、后缀四态都收口到这里；file_denoise_seg 为本文件解析出的降噪段。
 // 单文件没有输出文件夹可挂段：开（两者）按开（文件）处理，开（文件夹）按关处理。
 static path_t product_path(const path_t& out_base, const NamingSegments& naming,
                            const std::wstring& file_denoise_seg, const path_t& file_ext,
-                           bool direct_resize, SuffixMode suffix, bool convert_only,
+                           bool direct_resize, SuffixMode suffix,
                            bool single_file, bool denoise_per_file)
 {
     const SuffixMode mode = single_file
         ? (suffix_puts_segment_in_name(suffix) ? SUFFIX_FILE : SUFFIX_NONE)
         : suffix;
-    if (convert_only)
-    {
-        // 转换模式：段固定为 -conv，无模型/倍率/档位；目录仅开（文件）文件名带 -conv
-        if (mode == SUFFIX_FILE)
-            return out_base + L"-conv." + file_ext;
-        return out_base + L"." + file_ext;
-    }
     if (mode == SUFFIX_NONE || mode == SUFFIX_FOLDER)
         return out_base + L"." + file_ext;
     if (mode == SUFFIX_BOTH)
@@ -953,12 +946,21 @@ static path_t product_path(const path_t& out_base, const NamingSegments& naming,
     return out_base + L"-(" + naming.display + L")" + file_denoise_seg + L"-" + naming.scale_seg + L"." + file_ext;
 }
 
-// 本文件降噪段：转换模式不写；AUTO 写本文件解析出的档位；否则用批量档位段
-static std::wstring file_denoise_seg_of(bool convert_only, bool denoise_auto, int level,
-                                        const NamingSegments& naming)
+// 转换模式的产物路径：段固定为 -conv，无模型名/降噪档/倍率；目录仅开（文件）文件名带 -conv
+static path_t convert_product_path(const path_t& out_base, SuffixMode suffix, bool single_file,
+                                   const path_t& file_ext)
 {
-    if (convert_only)
-        return std::wstring();
+    const SuffixMode mode = single_file
+        ? (suffix_puts_segment_in_name(suffix) ? SUFFIX_FILE : SUFFIX_NONE)
+        : suffix;
+    if (mode == SUFFIX_FILE)
+        return out_base + L"-conv." + file_ext;
+    return out_base + L"." + file_ext;
+}
+
+// 本文件降噪段：AUTO 写本文件解析出的档位；否则用批量档位段
+static std::wstring file_denoise_seg_of(bool denoise_auto, int level, const NamingSegments& naming)
+{
     return denoise_auto ? (L"-n" + std::to_wstring(level)) : naming.denoise_seg;
 }
 
@@ -975,11 +977,17 @@ static FilePlan build_file_plan(const path_t& out_base, int w, int h, int resolv
                                 const RunOptions& opt, bool single_file, bool denoise_per_file)
 {
     FilePlan plan;
-    const std::wstring file_denoise_seg = file_denoise_seg_of(opt.convert_only, opt.denoise_auto,
-                                                              resolved_level, naming);
+    if (opt.convert_only)
+    {
+        // 转换模式退化为恒等变换：不做直通缩放判定，产物段固定为 -conv
+        plan.direct_resize = false;
+        plan.outpath = convert_product_path(out_base, opt.suffix, single_file, fmt.ext);
+        return plan;
+    }
+    const std::wstring file_denoise_seg = file_denoise_seg_of(opt.denoise_auto, resolved_level, naming);
     plan.direct_resize = is_direct_resize(opt.target_mode, opt.target_is_width, opt.target_value, w, h);
     plan.outpath = product_path(out_base, naming, file_denoise_seg, fmt.ext, plan.direct_resize,
-                                opt.suffix, opt.convert_only, single_file, denoise_per_file);
+                                opt.suffix, single_file, denoise_per_file);
     return plan;
 }
 
@@ -1005,38 +1013,72 @@ static ProductCollision check_product_collision(
     return ProductCollision::None;
 }
 
-// 解码 → 推理/直通缩放 → 编码 循环（顺序流水，进度行输出到 stdout）
+// ---- 文件流水线：解码 → 变换 → 编码 → 提交 ----
+// decode_file 解码；transform_file 变换（格式转换模式退化为恒等变换）；
+// encode_file 编码（纯内存）；commit_file 提交（取消检查点 → 编码 → 临时文件 → 删源 → 改名 → 失败清理）。
+
+// 解码阶段产物：像素缓冲由调用方释放（malloc 分配）
+struct DecodedImage
+{
+    unsigned char* pixels = 0;
+    int w = 0;
+    int h = 0;
+    int c = 0;
+};
+
+// 单文件工作区：四阶段共用；outimage 可能引用 decoded.pixels 或 alpha_merged，缓冲生存期覆盖到编码写盘
+struct FileWork
+{
+    const path_t* inpath = 0;
+    OutputFormat fmt;
+    DecodedImage decoded;
+    bool has_alpha = false;
+    std::vector<unsigned char> alpha_src;
+    std::vector<unsigned char> alpha_merged;     // 生存期必须覆盖合并→编码→写盘
+    std::vector<unsigned char> alpha_chain_in;   // alpha 过模型时的 3 通道复制缓冲
+    std::vector<unsigned char> alpha_chain_out;  // alpha 模型输出取第 0 通道后的单通道缓冲
+    ncnn::Mat outimage;
+    int file_denoise = 0;
+    path_t outpath;
+    bool use_engine = false;
+    std::vector<int> plan;
+};
+
+// 阶段结果：Ok = 继续；Failed = 已记账（fail）并推进进度，处理下一个文件；Cancelled = 返回已取消
+enum class StageResult
+{
+    Ok,
+    Failed,
+    Cancelled
+};
+
+// 顺序流水：解码 → 变换 → 编码 → 提交（进度行输出到 stdout）
 // 引擎类只需提供 process(in, out) const；模板避免多套重复代码
 template <typename Engine>
-static int run_files(Engine* engine, const std::wstring& models_dir, const ModelInfo& mi,
-                     const std::vector<path_t>& input_files, const std::vector<path_t>& output_files,
-                     bool single_file, bool denoise_per_file, int denoise_level,
-                     const std::vector<int>& probed_levels,
-                     const NamingSegments& naming, const RunOptions& opt)
+struct FilePipeline
 {
-    const int total = (int)input_files.size();
+    Engine* engine;
+    const std::wstring& models_dir;
+    const ModelInfo& mi;
+    const std::vector<path_t>& input_files;
+    const std::vector<path_t>& output_files;
+    const bool single_file;
+    const bool denoise_per_file;
+    const int denoise_level;
+    const std::vector<int>& probed_levels;
+    const NamingSegments& naming;
+    const RunOptions& opt;
+
+    int total = 0;
     int done = 0;
     int infer_failures = 0;
     int io_failures = 0;
     // 开（文件夹）+ 单文件没有输出文件夹可挂段，产物就是源文件本身（同格式即原地覆盖）→ 结尾提示一句
     path_t overwrote_input; // 空 = 没有发生原地覆盖；非空 = 被覆盖的那个输入路径
 
-    auto advance_progress = [&]() {
-        done++;
-        log_out("progress %d/%d\n", done, total);
-    };
-    auto fail = [&](bool inference_failure, const char* msg, const path_t& path) {
-        log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
-        if (inference_failure)
-            infer_failures++;
-        else
-            io_failures++;
-        advance_progress();
-    };
-
     // 当前已加载的模型倍数与降噪档（尺寸模式可能按文件切换倍数；AUTO 会按文件切换降噪档）
     // 两者任一变化都必须重载权重：只比较倍数会让“上一文件非零档、本文件 0 档”沿用旧变体出图，
-    // 而命名与配置却按本文件档位写（工单 39 的静默错配）
+    // 而命名与配置却按本文件档位写
     int loaded_scale = -1;
     int loaded_denoise = -1;
     path_t cur_param, cur_bin;
@@ -1046,191 +1088,254 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
     std::map<std::wstring, size_t, OrdinalLess> written;
     // 本批输入的规范化路径 → 序号（运行期「产物撞上同批另一个输入」的判据，键与跑前守卫同一个）
     std::map<std::wstring, size_t, OrdinalLess> input_index;
-    for (size_t k = 0; k < input_files.size(); k++)
-        input_index[canonical_path_key(input_files[k])] = k;
 
-    for (int i = 0; i < total; i++)
+    FilePipeline(Engine* engine_, const std::wstring& models_dir_, const ModelInfo& mi_,
+                 const std::vector<path_t>& input_files_, const std::vector<path_t>& output_files_,
+                 bool single_file_, bool denoise_per_file_, int denoise_level_,
+                 const std::vector<int>& probed_levels_, const NamingSegments& naming_,
+                 const RunOptions& opt_)
+        : engine(engine_), models_dir(models_dir_), mi(mi_), input_files(input_files_),
+          output_files(output_files_), single_file(single_file_), denoise_per_file(denoise_per_file_),
+          denoise_level(denoise_level_), probed_levels(probed_levels_), naming(naming_), opt(opt_)
     {
-        // 检查点：每个文件开始处理前
-        if (cancel_requested())
-            return EXIT_CANCELLED;
+        total = (int)input_files.size();
+        for (size_t k = 0; k < input_files.size(); k++)
+            input_index[canonical_path_key(input_files[k])] = k;
+    }
 
-        const path_t& inpath = input_files[i];
+    void advance_progress()
+    {
+        done++;
+        log_out("progress %d/%d\n", done, total);
+    }
 
-        // 解码
-        unsigned char* pixeldata = 0;
-        int w = 0;
-        int h = 0;
-        int c = 0;
+    void fail(bool inference_failure, const char* msg, const path_t& path)
+    {
+        log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
+        if (inference_failure)
+            infer_failures++;
+        else
+            io_failures++;
+        advance_progress();
+    }
+
+    // 阶段 1：解码 —— 读入整个输入文件，webp 优先，其余交给 stb；顺带确定本文件输出格式
+    bool decode_file(int i, FileWork& w)
+    {
+        w.inpath = &input_files[i];
+
+        FILE* fp = iu_fopen(*w.inpath, "rb");
+        if (!fp)
         {
-            FILE* fp = iu_fopen(inpath, "rb");
-            if (!fp)
-            {
-                fail(false, "cannot open input", inpath);
-                continue;
-            }
+            fail(false, "cannot open input", *w.inpath);
+            return false;
+        }
 
-            fseek(fp, 0, SEEK_END);
-            long length = ftell(fp);
-            rewind(fp);
-            // ftell / malloc 都必须校验：文件不可定位或内存不足时，
-            // 原先会直接 fread(NULL) 造成访问违例（宿主进程级崩溃）
-            unsigned char* filedata = length > 0 ? (unsigned char*)malloc((size_t)length) : 0;
-            if (!filedata)
-            {
-                fclose(fp);
-                fail(false, "cannot read input", inpath);
-                continue;
-            }
-            size_t rd = fread(filedata, 1, length, fp);
+        fseek(fp, 0, SEEK_END);
+        long length = ftell(fp);
+        rewind(fp);
+        // ftell / malloc 都必须校验：文件不可定位或内存不足时，
+        // 原先会直接 fread(NULL) 造成访问违例（宿主进程级崩溃）
+        unsigned char* filedata = length > 0 ? (unsigned char*)malloc((size_t)length) : 0;
+        if (!filedata)
+        {
             fclose(fp);
-
-            if (rd != (size_t)length)
-            {
-                fail(false, "cannot read input", inpath);
-                free(filedata);
-                continue;
-            }
-
-            // webp（RIFF....WEBP 魔数）优先，其余交给 stb（jpg/png 自动识别）
-            if (length > 12 && memcmp(filedata, "RIFF", 4) == 0 && memcmp(filedata + 8, "WEBP", 4) == 0)
-            {
-                pixeldata = webp_load(filedata, (int)length, &w, &h, &c);
-            }
-            if (!pixeldata)
-            {
-                pixeldata = stbi_load_from_memory(filedata, (int)length, &w, &h, &c, 0);
-            }
+            fail(false, "cannot read input", *w.inpath);
+            return false;
+        }
+        size_t rd = fread(filedata, 1, length, fp);
+        fclose(fp);
+        if (rd != (size_t)length)
+        {
+            fail(false, "cannot read input", *w.inpath);
             free(filedata);
+            return false;
         }
 
-        if (!pixeldata)
+        // webp（RIFF....WEBP 魔数）优先，其余交给 stb（jpg/png 自动识别）
+        if (length > 12 && memcmp(filedata, "RIFF", 4) == 0 && memcmp(filedata + 8, "WEBP", 4) == 0)
         {
-            fail(false, "decode image failed", inpath);
-            continue;
+            w.decoded.pixels = webp_load(filedata, (int)length, &w.decoded.w, &w.decoded.h, &w.decoded.c);
+        }
+        if (!w.decoded.pixels)
+        {
+            w.decoded.pixels = stbi_load_from_memory(filedata, (int)length, &w.decoded.w, &w.decoded.h, &w.decoded.c, 0);
+        }
+        free(filedata);
+        if (!w.decoded.pixels)
+        {
+            fail(false, "decode image failed", *w.inpath);
+            return false;
         }
 
-        // 工单 71：本文件的产物扩展名与编码器 —— `-f same` 时逐文件跟随输入
-        // （扩展名保留输入拼写：`.jpeg` 产物就叫 `.jpeg`；编码器把 jpeg 归一到 jpg —— 同一套编码）
-        const OutputFormat file_fmt = output_format_of(inpath, opt.format_same, opt.format);
+        // 本文件的产物扩展名与编码器：`-f same` 时逐文件跟随输入
+        // （扩展名保留输入拼写：`.jpeg` 产物就叫 `.jpeg`；编码器把 jpeg 归一到 jpg）
+        w.fmt = output_format_of(*w.inpath, opt.format_same, opt.format);
+        return true;
+    }
 
-        // 转换模式不做推理/缩放：只按目标编码器决定透明通道是保留还是铺白底
-        if (opt.convert_only)
+    // 阶段 2：变换 —— 通道归一 → 计划与命名 → 恒等变换 / 推理链 / 直通缩放 → alpha 合成
+    StageResult transform_file(int i, FileWork& w)
+    {
+        const bool identity = opt.convert_only; // 格式转换模式退化为恒等变换：不推理、不改尺寸、不降噪
+        if (identity)
         {
-            const bool target_keeps_alpha =
-                (file_fmt.enc == PATHSTR("png") && opt.png_keep_alpha) || file_fmt.enc == PATHSTR("webp");
-            if (c == 4 && !target_keeps_alpha)
-            {
-                unsigned char* rgb = flatten_alpha_to_white(pixeldata, w, h);
-                if (!rgb)
-                {
-                    free(pixeldata);
-                    fail(false, "out of memory", inpath);
-                    continue;
-                }
-                free(pixeldata);
-                pixeldata = rgb;
-                c = 3;
-            }
-            else if (c == 2 && target_keeps_alpha)
-            {
-                unsigned char* rgba = gray_to_rgba(pixeldata, w, h);
-                if (!rgba)
-                {
-                    free(pixeldata);
-                    fail(false, "out of memory", inpath);
-                    continue;
-                }
-                free(pixeldata);
-                pixeldata = rgba;
-                c = 4;
-            }
-            else if (c == 1 || c == 2)
-            {
-                unsigned char* rgb = gray_to_rgb(pixeldata, w, h, c);
-                if (!rgb)
-                {
-                    free(pixeldata);
-                    fail(false, "out of memory", inpath);
-                    continue;
-                }
-                free(pixeldata);
-                pixeldata = rgb;
-                c = 3;
-            }
+            if (!normalize_channels_convert(w))
+                return StageResult::Failed;
         }
-
-        // alpha 处理（工单 04）：PNG/WebP 输出保留并同步放大；JPG 输出与白底合成
-        bool has_alpha = false;
-        std::vector<unsigned char> alpha_src;
-        std::vector<unsigned char> alpha_merged; // 工单 15：生存期必须覆盖合并→编码→写盘（旧代码块作用域导致 use-after-free）
-        std::vector<unsigned char> alpha_chain_in;   // 工单 43：alpha 过模型时的 3 通道复制缓冲
-        std::vector<unsigned char> alpha_chain_out;  // 工单 43：alpha 模型输出取第 0 通道后的单通道缓冲
-        if (!opt.convert_only && c == 4 && file_fmt.enc != PATHSTR("jpg"))
+        else if (!prepare_superres_channels(w))
         {
-            has_alpha = true;
-            alpha_src.resize((size_t)w * h);
-            for (int i = 0; i < w * h; i++)
-                alpha_src[i] = pixeldata[(size_t)i * 4 + 3];
-            unsigned char* rgb = (unsigned char*)malloc((size_t)w * h * 3);
-            if (!rgb)
-            {
-                free(pixeldata); // OOM 路径同样要释放已解码缓冲
-                fail(false, "out of memory", inpath);
-                continue;
-            }
-            for (int i = 0; i < w * h; i++)
-                memcpy(rgb + (size_t)i * 3, pixeldata + (size_t)i * 4, 3);
-            free(pixeldata);
-            pixeldata = rgb;
-            c = 3;
-        }
-        else if (!opt.convert_only && c == 4)
-        {
-            unsigned char* rgb = flatten_alpha_to_white(pixeldata, w, h);
-            if (!rgb)
-            {
-                free(pixeldata); // 助手失败时不接管入参，调用方负责释放
-                fail(false, "out of memory", inpath);
-                continue;
-            }
-            pixeldata = rgb;
-            c = 3;
-        }
-        else if (!opt.convert_only && (c == 1 || c == 2))
-        {
-            unsigned char* rgb = gray_to_rgb(pixeldata, w, h, c);
-            if (!rgb)
-            {
-                free(pixeldata); // 同上
-                fail(false, "out of memory", inpath);
-                continue;
-            }
-            pixeldata = rgb;
-            c = 3;
+            return StageResult::Failed;
         }
 
         if (opt.verbose)
         {
-            log_err("loaded %s (%dx%d)\n", iu_to_utf8(inpath).c_str(), w, h);
+            log_err("loaded %s (%dx%d)\n", iu_to_utf8(*w.inpath).c_str(), w.decoded.w, w.decoded.h);
         }
 
+        if (!prepare_plan(i, w, identity))
+            return StageResult::Failed;
+
+        if (identity)
+        {
+            // 恒等变换：解码缓冲直接作为输出图（按目标通道数）
+            w.outimage = ncnn::Mat(w.decoded.w, w.decoded.h, (void*)w.decoded.pixels, (size_t)w.decoded.c, w.decoded.c);
+            return StageResult::Ok;
+        }
+
+        const StageResult main_result = w.use_engine ? transform_by_engine(w) : transform_by_direct_resize(w);
+        if (main_result != StageResult::Ok)
+            return main_result;
+
+        // alpha 合成（RGB 超分结果 + 同步放大的 alpha → RGBA）
+        if (w.has_alpha)
+            return merge_alpha(w);
+        return StageResult::Ok;
+    }
+
+    // 转换模式的通道归一：按目标编码器决定透明通道保留还是铺白底
+    bool normalize_channels_convert(FileWork& w)
+    {
+        const bool target_keeps_alpha =
+            (w.fmt.enc == PATHSTR("png") && opt.png_keep_alpha) || w.fmt.enc == PATHSTR("webp");
+        if (w.decoded.c == 4 && !target_keeps_alpha)
+        {
+            unsigned char* rgb = flatten_alpha_to_white(w.decoded.pixels, w.decoded.w, w.decoded.h);
+            if (!rgb)
+            {
+                free(w.decoded.pixels);
+                w.decoded.pixels = 0;
+                fail(false, "out of memory", *w.inpath);
+                return false;
+            }
+            free(w.decoded.pixels);
+            w.decoded.pixels = rgb;
+            w.decoded.c = 3;
+        }
+        else if (w.decoded.c == 2 && target_keeps_alpha)
+        {
+            unsigned char* rgba = gray_to_rgba(w.decoded.pixels, w.decoded.w, w.decoded.h);
+            if (!rgba)
+            {
+                free(w.decoded.pixels);
+                w.decoded.pixels = 0;
+                fail(false, "out of memory", *w.inpath);
+                return false;
+            }
+            free(w.decoded.pixels);
+            w.decoded.pixels = rgba;
+            w.decoded.c = 4;
+        }
+        else if (w.decoded.c == 1 || w.decoded.c == 2)
+        {
+            unsigned char* rgb = gray_to_rgb(w.decoded.pixels, w.decoded.w, w.decoded.h, w.decoded.c);
+            if (!rgb)
+            {
+                free(w.decoded.pixels);
+                w.decoded.pixels = 0;
+                fail(false, "out of memory", *w.inpath);
+                return false;
+            }
+            free(w.decoded.pixels);
+            w.decoded.pixels = rgb;
+            w.decoded.c = 3;
+        }
+        return true;
+    }
+
+    // 超分模式的输入通道归一：PNG/WebP 输出保留并拆分 alpha 供同链放大；JPG 输出与白底合成；灰度转 RGB
+    bool prepare_superres_channels(FileWork& w)
+    {
+        if (w.decoded.c == 4 && w.fmt.enc != PATHSTR("jpg"))
+        {
+            w.has_alpha = true;
+            w.alpha_src.resize((size_t)w.decoded.w * w.decoded.h);
+            for (int k = 0; k < w.decoded.w * w.decoded.h; k++)
+                w.alpha_src[k] = w.decoded.pixels[(size_t)k * 4 + 3];
+            unsigned char* rgb = (unsigned char*)malloc((size_t)w.decoded.w * w.decoded.h * 3);
+            if (!rgb)
+            {
+                free(w.decoded.pixels); // OOM 路径同样要释放已解码缓冲
+                w.decoded.pixels = 0;
+                fail(false, "out of memory", *w.inpath);
+                return false;
+            }
+            for (int k = 0; k < w.decoded.w * w.decoded.h; k++)
+                memcpy(rgb + (size_t)k * 3, w.decoded.pixels + (size_t)k * 4, 3);
+            free(w.decoded.pixels);
+            w.decoded.pixels = rgb;
+            w.decoded.c = 3;
+            return true;
+        }
+        if (w.decoded.c == 4)
+        {
+            unsigned char* rgb = flatten_alpha_to_white(w.decoded.pixels, w.decoded.w, w.decoded.h);
+            if (!rgb)
+            {
+                free(w.decoded.pixels); // 助手失败时不接管入参，调用方负责释放
+                w.decoded.pixels = 0;
+                fail(false, "out of memory", *w.inpath);
+                return false;
+            }
+            w.decoded.pixels = rgb;
+            w.decoded.c = 3;
+            return true;
+        }
+        if (w.decoded.c == 1 || w.decoded.c == 2)
+        {
+            unsigned char* rgb = gray_to_rgb(w.decoded.pixels, w.decoded.w, w.decoded.h, w.decoded.c);
+            if (!rgb)
+            {
+                free(w.decoded.pixels); // 同上
+                w.decoded.pixels = 0;
+                fail(false, "out of memory", *w.inpath);
+                return false;
+            }
+            w.decoded.pixels = rgb;
+            w.decoded.c = 3;
+        }
+        return true;
+    }
+
+    // 计划与命名：档位解析 → 每文件产物路径 → 运行期撞车守卫
+    bool prepare_plan(int i, FileWork& w, bool identity)
+    {
         // 档位解析：AUTO 复用跑前探测结果，未探测的文件按解码像素估计
-        int file_denoise = denoise_level;
-        if (opt.denoise_auto && !opt.convert_only)
+        w.file_denoise = denoise_level;
+        if (opt.denoise_auto && !identity)
         {
             const bool has_probed = i < (int)probed_levels.size() && probed_levels[i] >= 0;
-            file_denoise = has_probed ? probed_levels[i]
-                                      : resolve_denoise_level(true, denoise_level, pixeldata, w, h);
+            w.file_denoise = has_probed ? probed_levels[i]
+                                        : resolve_denoise_level(true, denoise_level, w.decoded.pixels, w.decoded.w, w.decoded.h);
             if (opt.verbose)
-                log_err("denoise: auto resolved level=%d\n", file_denoise);
+                log_err("denoise: auto resolved level=%d\n", w.file_denoise);
         }
 
         // 产物路径主干：单文件为输入同目录 + 主干，目录为跑前预构建
         path_t out_base;
         if (single_file)
         {
-            std::filesystem::path in = iu_fs_path(inpath);
+            std::filesystem::path in = iu_fs_path(*w.inpath);
             // 序列化重命名：单文件输入的产物编号恒为 001（本目录只处理它一张）
             const std::wstring stem = opt.sequence ? sequence_stem(1) : iu_fs_path_w(in.stem());
             out_base = iu_fs_path_w(in.parent_path() / iu_fs_path(stem));
@@ -1241,24 +1346,25 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         }
 
         // 每文件计划：档位、直通缩放、后缀四态与产物路径的唯一来源
-        const FilePlan file_plan = build_file_plan(out_base, w, h, file_denoise, file_fmt, naming, opt,
-                                                   single_file, denoise_per_file);
-        const bool use_engine = !opt.convert_only && !file_plan.direct_resize;
-        path_t outpath = file_plan.outpath;
+        const FilePlan file_plan = build_file_plan(out_base, w.decoded.w, w.decoded.h, w.file_denoise,
+                                                   w.fmt, naming, opt, single_file, denoise_per_file);
+        w.use_engine = !identity && !file_plan.direct_resize;
+        w.outpath = file_plan.outpath;
 
-        // 本文件要跑的原生档序列（工单 43）：倍率模式固定单轮；目标尺寸模式按计划多轮，
-        // 放大全部交给模型，收尾只做缩小
-        std::vector<int> plan;
-        if (use_engine && opt.target_mode)
+        // 本文件要跑的原生档序列：倍率模式固定单轮；目标尺寸模式按计划多轮，放大全部交给模型
+        if (w.use_engine)
         {
-            const int orig_dim = opt.target_is_width ? w : h;
-            plan = plan_native_scales(mi, (double)opt.target_value / (double)orig_dim);
-        }
-        if (plan.empty())
-        {
-            // 倍率模式固定单轮 run_scale；目标尺寸模式倍率 ≤ 1（如 --width 等于原宽）
-            // 时计划为空，用最小原生档跑一轮再缩回目标（与旧行为一致）
-            plan.push_back(opt.target_mode ? mi.scales.front() : opt.run_scale);
+            if (opt.target_mode)
+            {
+                const int orig_dim = opt.target_is_width ? w.decoded.w : w.decoded.h;
+                w.plan = plan_native_scales(mi, (double)opt.target_value / (double)orig_dim);
+            }
+            if (w.plan.empty())
+            {
+                // 倍率模式固定单轮 run_scale；目标尺寸模式倍率 ≤ 1（如 --width 等于原宽）
+                // 时计划为空，用最小原生档跑一轮再缩回目标
+                w.plan.push_back(opt.target_mode ? mi.scales.front() : opt.run_scale);
+            }
         }
 
         // 运行期守卫：产物名在跑前算不准的那几路由这里兜底，两条判据与跑前守卫同口径，
@@ -1271,375 +1377,421 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         // 都关时才拒绝；任一打开即用户主动进入命名/清理模式，一律覆盖、不报错。
         if (collision_guard_enabled(opt.sequence, opt.delete_input))
         {
-            const std::wstring key = canonical_path_key(outpath);
+            const std::wstring key = canonical_path_key(w.outpath);
             const ProductCollision collision = check_product_collision(key, (size_t)i, input_index, written);
             if (collision == ProductCollision::AnotherInput)
             {
-                fail(false, "output path is another input file", outpath);
-                continue;
+                fail(false, "output path is another input file", w.outpath);
+                return false;
             }
             if (collision == ProductCollision::AlreadyWritten)
             {
-                fail(false, "output path already written by another input", outpath);
-                continue;
+                fail(false, "output path already written by another input", w.outpath);
+                return false;
             }
             written[key] = (size_t)i;
         }
+        return true;
+    }
 
-        // 产物路径与输入路径相同（同目录 + 同扩展名，NTFS 下大小写不敏感）时直接原地覆盖源文件：
-        // 同名即直接覆盖，没有例外 —— 无二次确认、无提示，也不备份源图。
-        // 原地覆盖的安全性：输入在解码阶段一次性读入内存后立即 fclose（本函数上方解码块），写盘发生在
-        // 推理/直通缩放与 alpha 合成之后，中途不再读输入路径 —— 不存在「写到一半又被读」的通路。
-
-        // 放大链（工单 43）：按 plan 逐轮跑模型；每轮确保权重与档位跟当轮原生档匹配。
-        // 轮与轮之间不插值，放大完全由模型完成（对齐 waifu2x 的循环放大 + 收尾缩小）。
-        // 定义在 use_engine 分支之外：alpha 通道也要走同一条链。
-        auto run_chain = [&](ncnn::Mat& cur) -> bool
+    // 推理链：按计划逐轮跑模型；每轮确保权重与档位跟当轮原生档匹配。
+    // 轮与轮之间不插值，放大完全由模型完成（对齐 waifu2x 的循环放大 + 收尾缩小）。
+    bool run_chain(FileWork& w, ncnn::Mat& cur)
+    {
+        for (size_t pi = 0; pi < w.plan.size(); ++pi)
         {
-            for (size_t pi = 0; pi < plan.size(); ++pi)
+            // 检查点：当前文件每轮模型推理前
+            if (cancel_requested())
+                return false;
+            const int s = w.plan[pi];
+            if (s != loaded_scale || w.file_denoise != loaded_denoise)
             {
-                // 检查点：当前文件每轮模型推理前
-                if (cancel_requested())
-                    return false;
-                const int s = plan[pi];
-                if (s != loaded_scale || file_denoise != loaded_denoise)
+                if (!resolve_model_files(models_dir, mi, s, w.file_denoise, cur_param, cur_bin, cur_prepad))
                 {
-                    if (!resolve_model_files(models_dir, mi, s, file_denoise, cur_param, cur_bin, cur_prepad))
-                    {
-                        log_err("model %s has no denoise level %d\n", mi.id.c_str(), file_denoise);
-                        fail(true, "model load failed", inpath);
-                        return false;
-                    }
-                    if (engine->load_files(cur_param, cur_bin) != 0)
-                    {
-                        log_err("model files: %s\n", iu_to_utf8(cur_param).c_str());
-                        fail(true, "model load failed", inpath);
-                        return false;
-                    }
-                    loaded_scale = s;
-                    loaded_denoise = file_denoise;
-                    if (opt.verbose)
-                    {
-                        // 工单 06：verbose 要能看出解析出的档位最终落到哪个模型变体文件
-                        log_err("engine loaded scale=%dx denoise=%d prepad=%d\n", s, file_denoise, cur_prepad);
-                        log_err("model variant: %s\n", iu_to_utf8(cur_param).c_str());
-                    }
-                }
-                engine->configure(s, file_denoise, opt.tilesize, cur_prepad);
-                if (opt.verbose && plan.size() > 1)
-                {
-                    log_err("pass %d/%d scale=%dx\n", (int)pi + 1, (int)plan.size(), s);
-                }
-
-                ncnn::Mat next(cur.w * s, cur.h * s, (size_t)3, 3);
-                if (engine->process(cur, next) != 0 || next.empty())
-                {
-                    // 各引擎实现内部仍以 return 0 为主（extract 失败不上报），
-                    // 这里补一道出口校验：推理没产出就按失败计，避免静默写出坏图
-                    fail(true, "inference failed", inpath);
+                    log_err("model %s has no denoise level %d\n", mi.id.c_str(), w.file_denoise);
+                    fail(true, "model load failed", *w.inpath);
                     return false;
                 }
-                // 检查点：每轮推理结束后、编码写盘前
-                if (cancel_requested())
+                if (engine->load_files(cur_param, cur_bin) != 0)
+                {
+                    log_err("model files: %s\n", iu_to_utf8(cur_param).c_str());
+                    fail(true, "model load failed", *w.inpath);
                     return false;
-                cur = next; // ncnn::Mat 带引用计数，赋值即接管（工单 15 的生存期教训）
+                }
+                loaded_scale = s;
+                loaded_denoise = w.file_denoise;
+                if (opt.verbose)
+                {
+                    // verbose 要能看出解析出的档位最终落到哪个模型变体文件
+                    log_err("engine loaded scale=%dx denoise=%d prepad=%d\n", s, w.file_denoise, cur_prepad);
+                    log_err("model variant: %s\n", iu_to_utf8(cur_param).c_str());
+                }
             }
-            return true;
-        };
+            engine->configure(s, w.file_denoise, opt.tilesize, cur_prepad);
+            if (opt.verbose && w.plan.size() > 1)
+            {
+                log_err("pass %d/%d scale=%dx\n", (int)pi + 1, (int)w.plan.size(), s);
+            }
 
-        ncnn::Mat outimage;
-        if (opt.convert_only)
-        {
-            // 转换模式：不跑推理、不改尺寸，解码缓冲直接作为输出图（按目标通道数）
-            outimage = ncnn::Mat(w, h, (void*)pixeldata, (size_t)c, c);
+            ncnn::Mat next(cur.w * s, cur.h * s, (size_t)3, 3);
+            if (engine->process(cur, next) != 0 || next.empty())
+            {
+                // 各引擎实现内部仍以 return 0 为主（extract 失败不上报），
+                // 这里补一道出口校验：推理没产出就按失败计，避免静默写出坏图
+                fail(true, "inference failed", *w.inpath);
+                return false;
+            }
+            // 检查点：每轮推理结束后、编码写盘前
+            if (cancel_requested())
+                return false;
+            cur = next; // ncnn::Mat 带引用计数，赋值即接管
         }
-        else if (use_engine)
+        return true;
+    }
+
+    // 变换：模型推理链（目标尺寸模式再收尾缩小到精确值）
+    StageResult transform_by_engine(FileWork& w)
+    {
+        ncnn::Mat cur(w.decoded.w, w.decoded.h, (void*)w.decoded.pixels, (size_t)3, 3); // 首轮输入为解码缓冲（非拥有）
+        const bool chain_ok = run_chain(w, cur);
+        free(w.decoded.pixels);
+        w.decoded.pixels = 0;
+        if (!chain_ok)
         {
-            ncnn::Mat cur(w, h, (void*)pixeldata, (size_t)3, 3); // 首轮输入为解码缓冲（非拥有）
-            const bool chain_ok = run_chain(cur);
-            free(pixeldata);
-            if (!chain_ok)
+            if (cancel_requested())
+                return StageResult::Cancelled;
+            return StageResult::Failed;
+        }
+
+        if (!opt.target_mode)
+        {
+            w.outimage = cur;
+            return StageResult::Ok;
+        }
+
+        // 精确 resize 到目标（宽/高按指定维度，另一维度等比）
+        int exact_w, exact_h;
+        if (opt.target_is_width)
+        {
+            exact_w = opt.target_value;
+            exact_h = std::max(1, (int)((double)w.decoded.h * opt.target_value / w.decoded.w + 0.5));
+        }
+        else
+        {
+            exact_h = opt.target_value;
+            exact_w = std::max(1, (int)((double)w.decoded.w * opt.target_value / w.decoded.h + 0.5));
+        }
+        if (cur.w == exact_w && cur.h == exact_h)
+        {
+            w.outimage = cur;
+            return StageResult::Ok;
+        }
+        if (!resize_rgb(cur, w.outimage, exact_w, exact_h, 3, opt.down_filter))
+        {
+            fail(false, "resize failed", *w.inpath);
+            return StageResult::Failed;
+        }
+        return StageResult::Ok;
+    }
+
+    // 变换：直通缩放（跳过推理，等比缩放直达目标）
+    StageResult transform_by_direct_resize(FileWork& w)
+    {
+        int exact_w, exact_h;
+        if (opt.target_is_width)
+        {
+            exact_w = opt.target_value;
+            exact_h = std::max(1, (int)((double)w.decoded.h * opt.target_value / w.decoded.w + 0.5));
+        }
+        else
+        {
+            exact_h = opt.target_value;
+            exact_w = std::max(1, (int)((double)w.decoded.w * opt.target_value / w.decoded.h + 0.5));
+        }
+        ncnn::Mat inimage(w.decoded.w, w.decoded.h, (void*)w.decoded.pixels, (size_t)3, 3);
+        if (!resize_rgb(inimage, w.outimage, exact_w, exact_h, 3, opt.down_filter))
+        {
+            fail(false, "resize failed", *w.inpath);
+            free(w.decoded.pixels);
+            w.decoded.pixels = 0;
+            return StageResult::Failed;
+        }
+        free(w.decoded.pixels);
+        w.decoded.pixels = 0;
+        return StageResult::Ok;
+    }
+
+    // alpha 合成：alpha 也走同一条模型放大链，收尾同样只做缩小
+    // （插值放大会在透明边缘留下光晕/振铃）
+    StageResult merge_alpha(FileWork& w)
+    {
+        ncnn::Mat alpha_out;
+        if (w.use_engine)
+        {
+            w.alpha_chain_in.resize((size_t)w.decoded.w * w.decoded.h * 3);
+            for (size_t k = 0; k < (size_t)w.decoded.w * w.decoded.h; ++k)
+            {
+                const unsigned char a = w.alpha_src[k];
+                w.alpha_chain_in[k * 3] = a;
+                w.alpha_chain_in[k * 3 + 1] = a;
+                w.alpha_chain_in[k * 3 + 2] = a;
+            }
+            ncnn::Mat alpha_cur(w.decoded.w, w.decoded.h, w.alpha_chain_in.data(), (size_t)3, 3);
+            if (!run_chain(w, alpha_cur))
             {
                 if (cancel_requested())
-                    return EXIT_CANCELLED;
-                continue;
+                    return StageResult::Cancelled;
+                return StageResult::Failed;
             }
 
-            if (!opt.target_mode)
+            // 取第 0 通道 → 单通道，再缩到输出尺寸（永远不是放大）
+            w.alpha_chain_out.resize((size_t)alpha_cur.w * alpha_cur.h);
+            const unsigned char* ap = (const unsigned char*)alpha_cur.data;
+            for (size_t k = 0; k < w.alpha_chain_out.size(); ++k)
             {
-                outimage = cur;
+                w.alpha_chain_out[k] = ap[k * 3];
             }
-            else
+            ncnn::Mat alpha_native(alpha_cur.w, alpha_cur.h, w.alpha_chain_out.data(), (size_t)1, 1);
+            if (alpha_native.w == w.outimage.w && alpha_native.h == w.outimage.h)
             {
-                // 精确 resize 到目标（宽/高按指定维度，另一维度等比）
-                int exact_w, exact_h;
-                if (opt.target_is_width)
-                {
-                    exact_w = opt.target_value;
-                    exact_h = std::max(1, (int)((double)h * opt.target_value / w + 0.5));
-                }
-                else
-                {
-                    exact_h = opt.target_value;
-                    exact_w = std::max(1, (int)((double)w * opt.target_value / h + 0.5));
-                }
-                if (cur.w == exact_w && cur.h == exact_h)
-                {
-                    outimage = cur;
-                }
-                else if (!resize_rgb(cur, outimage, exact_w, exact_h, 3, opt.down_filter))
-                {
-                    fail(false, "resize failed", inpath);
-                    continue;
-                }
+                alpha_out = alpha_native;
+            }
+            else if (!resize_rgb(alpha_native, alpha_out, w.outimage.w, w.outimage.h, 1, opt.down_filter))
+            {
+                fail(false, "resize failed", *w.inpath);
+                return StageResult::Failed;
             }
         }
         else
         {
-            // 直通缩放：跳过推理，等比缩放直达目标（宽/高按指定维度）
-            int exact_w, exact_h;
-            if (opt.target_is_width)
+            // 直通缩放：不跑模型，alpha 与 RGB 同样只做缩小
+            ncnn::Mat alpha_in(w.decoded.w, w.decoded.h, (void*)w.alpha_src.data(), (size_t)1, 1);
+            if (!resize_rgb(alpha_in, alpha_out, w.outimage.w, w.outimage.h, 1, opt.down_filter))
             {
-                exact_w = opt.target_value;
-                exact_h = std::max(1, (int)((double)h * opt.target_value / w + 0.5));
+                fail(false, "resize failed", *w.inpath);
+                return StageResult::Failed;
             }
-            else
-            {
-                exact_h = opt.target_value;
-                exact_w = std::max(1, (int)((double)w * opt.target_value / h + 0.5));
-            }
-            ncnn::Mat inimage(w, h, (void*)pixeldata, (size_t)3, 3);
-            if (!resize_rgb(inimage, outimage, exact_w, exact_h, 3, opt.down_filter))
-            {
-                fail(false, "resize failed", inpath);
-                free(pixeldata);
-                continue;
-            }
-            free(pixeldata);
         }
-
-        // alpha 合成（RGB 超分结果 + 同步放大的 alpha → RGBA）
-        // 工单 43：alpha 也走同一条模型放大链（waifu2x 亦然：把 alpha 当单通道图过同一个网络），
-        // 收尾同样只做缩小 —— 插值放大会在透明边缘留下光晕/振铃
-        if (has_alpha)
+        w.alpha_merged.resize((size_t)w.outimage.w * w.outimage.h * 4);
+        const unsigned char* rgbp = (const unsigned char*)w.outimage.data;
+        for (int k = 0; k < w.outimage.w * w.outimage.h; k++)
         {
-            ncnn::Mat alpha_out;
-            if (use_engine)
-            {
-                alpha_chain_in.resize((size_t)w * h * 3);
-                for (size_t i = 0; i < (size_t)w * h; ++i)
-                {
-                    const unsigned char a = alpha_src[i];
-                    alpha_chain_in[i * 3] = a;
-                    alpha_chain_in[i * 3 + 1] = a;
-                    alpha_chain_in[i * 3 + 2] = a;
-                }
-                ncnn::Mat alpha_cur(w, h, alpha_chain_in.data(), (size_t)3, 3);
-                if (!run_chain(alpha_cur))
-                {
-                    if (cancel_requested())
-                        return EXIT_CANCELLED;
-                    continue;
-                }
-
-                // 取第 0 通道 → 单通道，再缩到输出尺寸（永远不是放大）
-                alpha_chain_out.resize((size_t)alpha_cur.w * alpha_cur.h);
-                const unsigned char* ap = (const unsigned char*)alpha_cur.data;
-                for (size_t i = 0; i < alpha_chain_out.size(); ++i)
-                {
-                    alpha_chain_out[i] = ap[i * 3];
-                }
-                ncnn::Mat alpha_native(alpha_cur.w, alpha_cur.h, alpha_chain_out.data(), (size_t)1, 1);
-                if (alpha_native.w == outimage.w && alpha_native.h == outimage.h)
-                {
-                    alpha_out = alpha_native;
-                }
-                else if (!resize_rgb(alpha_native, alpha_out, outimage.w, outimage.h, 1, opt.down_filter))
-                {
-                    fail(false, "resize failed", inpath);
-                    continue;
-                }
-            }
-            else
-            {
-                // 直通缩放：不跑模型，alpha 与 RGB 同样只做缩小
-                ncnn::Mat alpha_in(w, h, (void*)alpha_src.data(), (size_t)1, 1);
-                if (!resize_rgb(alpha_in, alpha_out, outimage.w, outimage.h, 1, opt.down_filter))
-                {
-                    fail(false, "resize failed", inpath);
-                    continue;
-                }
-            }
-            alpha_merged.resize((size_t)outimage.w * outimage.h * 4);
-            const unsigned char* rgbp = (const unsigned char*)outimage.data;
-            for (int i = 0; i < outimage.w * outimage.h; i++)
-            {
-                alpha_merged[(size_t)i * 4] = rgbp[(size_t)i * 3];
-                alpha_merged[(size_t)i * 4 + 1] = rgbp[(size_t)i * 3 + 1];
-                alpha_merged[(size_t)i * 4 + 2] = rgbp[(size_t)i * 3 + 2];
-                alpha_merged[(size_t)i * 4 + 3] = ((const unsigned char*)alpha_out.data)[i];
-            }
-            outimage = ncnn::Mat(outimage.w, outimage.h, (void*)alpha_merged.data(), (size_t)4, 4);
+            w.alpha_merged[(size_t)k * 4] = rgbp[(size_t)k * 3];
+            w.alpha_merged[(size_t)k * 4 + 1] = rgbp[(size_t)k * 3 + 1];
+            w.alpha_merged[(size_t)k * 4 + 2] = rgbp[(size_t)k * 3 + 2];
+            w.alpha_merged[(size_t)k * 4 + 3] = ((const unsigned char*)alpha_out.data)[k];
         }
+        w.outimage = ncnn::Mat(w.outimage.w, w.outimage.h, (void*)w.alpha_merged.data(), (size_t)4, 4);
+        return StageResult::Ok;
+    }
 
+    // 阶段 3：编码 —— 把输出图编码成目标格式字节（纯内存，不触碰文件系统）
+    bool encode_file(const FileWork& w, MemBuffer& out) const
+    {
+        if (opt.convert_only)
+            return encode_convert(w, out);
+        return encode_superres(w, out);
+    }
+
+    // 转换模式编码：JPG 走 libjpeg-turbo（质量/二次采样），PNG 压缩级别固定 6，WebP 支持无损
+    bool encode_convert(const FileWork& w, MemBuffer& out) const
+    {
+        if (w.fmt.enc == PATHSTR("jpg"))
+        {
+            unsigned char* jbuf = 0;
+            unsigned long jlen = 0;
+            const bool ok = jpeg_encode_rgb((const unsigned char*)w.outimage.data, w.outimage.w, w.outimage.h,
+                                            opt.quality, opt.jpg_subsampling, &jbuf, &jlen);
+            if (ok)
+            {
+                out.data.assign(jbuf, jbuf + jlen);
+                free(jbuf);
+            }
+            return ok;
+        }
+        if (w.fmt.enc == PATHSTR("png"))
+        {
+            const int prev_level = stbi_write_png_compression_level;
+            stbi_write_png_compression_level = 6;
+            const bool ok = stbi_write_png_to_func(stb_write_callback, &out, w.outimage.w, w.outimage.h,
+                                                   w.outimage.elempack, w.outimage.data,
+                                                   w.outimage.w * w.outimage.elempack) != 0;
+            stbi_write_png_compression_level = prev_level;
+            return ok;
+        }
+        // webp：质量或无损（无损开时忽略质量）
+        return webp_encode((const unsigned char*)w.outimage.data, w.outimage.w, w.outimage.h,
+                           w.outimage.elempack, (float)opt.quality, opt.webp_lossless, out.data);
+    }
+
+    // 超分模式编码：JPG/PNG 走 stb_image_write，WebP 走 libwebp（质量参数作用于 jpg/webp）
+    bool encode_superres(const FileWork& w, MemBuffer& out) const
+    {
+        if (w.fmt.enc == PATHSTR("jpg"))
+        {
+            return stbi_write_jpg_to_func(stb_write_callback, &out, w.outimage.w, w.outimage.h,
+                                          w.outimage.elempack, w.outimage.data, opt.quality) != 0;
+        }
+        if (w.fmt.enc == PATHSTR("png"))
+        {
+            return stbi_write_png_to_func(stb_write_callback, &out, w.outimage.w, w.outimage.h,
+                                          w.outimage.elempack, w.outimage.data,
+                                          w.outimage.w * w.outimage.elempack) != 0;
+        }
+        return webp_encode((const unsigned char*)w.outimage.data, w.outimage.w, w.outimage.h,
+                           w.outimage.elempack, (float)opt.quality, false, out.data);
+    }
+
+    // 提交阶段内的失败清理：只删写盘失败可能留下的半截临时文件。
+    // 编码是纯内存操作、没写过 tmp，编码失败时不动它（那里可能是上次崩掉留下的完整产物）；
+    // 成功时 rename 已把 tmp 带走；改名失败不清 —— 那时临时文件是完整产物。
+    static void discard_temp(const path_t& tmppath)
+    {
+        std::error_code rec;
+        std::filesystem::remove(iu_fs_path(tmppath), rec);
+    }
+
+    // 阶段 4：提交 —— 取消检查点 → 编码（阶段 3）→ 写临时文件 → 删源 → 改名 → 失败清理
+    StageResult commit_file(FileWork& w)
+    {
         // 检查点：编码写盘前（直通缩放、alpha 合并等不经过推理的路径也在此兜住）
         if (cancel_requested())
         {
-            if (opt.convert_only)
-                free(pixeldata);
-            return EXIT_CANCELLED;
+            free(w.decoded.pixels);
+            w.decoded.pixels = 0;
+            return StageResult::Cancelled;
         }
 
-        // 编码（按输出格式；质量参数作用于 jpg/webp）—— file_fmt.enc 是本文件的编码器（工单 71）
+        MemBuffer encoded;
+        const bool encode_ok = encode_file(w, encoded);
+        // 转换模式的解码缓冲由编码阶段持有；超分模式已在变换阶段释放
+        free(w.decoded.pixels);
+        w.decoded.pixels = 0;
+        if (!encode_ok)
+        {
+            fail(false, "encode image failed", w.outpath);
+            return StageResult::Failed;
+        }
+
         // 写盘顺序固定为「同目录临时文件 → 删源（删除输入文件打开时）→ 改名成目标」：直接截断
         // 写目标时中断会留下半截图；先写临时文件则目标要么是旧内容、要么是完整的新产物。
         // 先删源再改名，改名失败时完整产物仍留在临时文件里。临时名固定为「目标名 + .iu-tmp」——
         // 不是图片扩展名，二次运行不会被当成输入。
-        const path_t tmppath = outpath + L".iu-tmp";
-        bool encode_ok = false;
-        bool write_ok = false;
-        if (opt.convert_only)
+        const path_t tmppath = w.outpath + L".iu-tmp";
+        if (!write_file_wide(tmppath, encoded.data.data(), encoded.data.size()))
         {
-            // 转换模式的编码：JPG 走 libjpeg-turbo（质量/二次采样），PNG 压缩级别固定 6，WebP 支持无损
-            if (file_fmt.enc == PATHSTR("jpg"))
-            {
-                unsigned char* jbuf = 0;
-                unsigned long jlen = 0;
-                encode_ok = jpeg_encode_rgb((const unsigned char*)outimage.data, outimage.w, outimage.h,
-                                            opt.quality, opt.jpg_subsampling, &jbuf, &jlen);
-                if (encode_ok)
-                {
-                    write_ok = write_file_wide(tmppath, jbuf, (size_t)jlen);
-                    free(jbuf);
-                }
-            }
-            else if (file_fmt.enc == PATHSTR("png"))
-            {
-                MemBuffer buf;
-                const int prev_level = stbi_write_png_compression_level;
-                stbi_write_png_compression_level = 6;
-                encode_ok = stbi_write_png_to_func(stb_write_callback, &buf, outimage.w, outimage.h, outimage.elempack, outimage.data, outimage.w * outimage.elempack) != 0;
-                stbi_write_png_compression_level = prev_level;
-                if (encode_ok)
-                    write_ok = write_file_wide(tmppath, buf.data.data(), buf.data.size());
-            }
-            else // webp
-            {
-                const int webp_rc = opt.webp_lossless
-                    ? webp_save_lossless(tmppath.c_str(), outimage.w, outimage.h, outimage.elempack, (const unsigned char*)outimage.data)
-                    : webp_save(tmppath.c_str(), outimage.w, outimage.h, outimage.elempack, (const unsigned char*)outimage.data, (float)opt.quality);
-                encode_ok = webp_rc >= 0;
-                write_ok = webp_rc == 1;
-            }
-            free(pixeldata);
-        }
-        else if (file_fmt.enc == PATHSTR("jpg"))
-        {
-            MemBuffer buf;
-            encode_ok = stbi_write_jpg_to_func(stb_write_callback, &buf, outimage.w, outimage.h, outimage.elempack, outimage.data, opt.quality) != 0;
-            if (encode_ok)
-                write_ok = write_file_wide(tmppath, buf.data.data(), buf.data.size());
-        }
-        else if (file_fmt.enc == PATHSTR("png"))
-        {
-            MemBuffer buf;
-            encode_ok = stbi_write_png_to_func(stb_write_callback, &buf, outimage.w, outimage.h, outimage.elempack, outimage.data, outimage.w * outimage.elempack) != 0;
-            if (encode_ok)
-                write_ok = write_file_wide(tmppath, buf.data.data(), buf.data.size());
-        }
-        else // webp：编码与写盘合成一次调用，用返回值区分是哪一步失败
-        {
-            const int webp_rc = webp_save(tmppath.c_str(), outimage.w, outimage.h, outimage.elempack, (const unsigned char*)outimage.data, (float)opt.quality);
-            encode_ok = webp_rc >= 0;
-            write_ok = webp_rc == 1;
+            // 写盘失败（磁盘满 / 无权限 / 路径不可写）：清掉可能已落下的半截临时文件
+            discard_temp(tmppath);
+            fail(false, "cannot write output", w.outpath);
+            return StageResult::Failed;
         }
 
-        // 写盘失败要清掉可能已落下的半截临时文件：磁盘满 / 无权限时会写出残文件；
-        // 编码是纯内存操作、没写过 tmp，此时不动它（那里可能是上次崩掉留下的完整产物）；
-        // 成功时 rename 已把 tmp 带走。改名失败不清 —— 那时临时文件是完整产物（见下）
-        auto discard_temp = [&]() {
-            std::error_code rec;
-            std::filesystem::remove(iu_fs_path(tmppath), rec);
-        };
-        if (!encode_ok)
-        {
-            fail(false, "encode image failed", outpath);
-            continue;
-        }
-        if (!write_ok)
-        {
-            // 编码已成功，失败的是写盘（磁盘满 / 无权限 / 路径不可写），报编码失败会误导
-            discard_temp();
-            fail(false, "cannot write output", outpath);
-            continue;
-        }
         // 删除输入文件 —— 在改名之前执行：改名失败时源已删，完整产物仍留在临时文件里（路径写进日志）。
         // 产物与输入同路径（原地覆盖）时跳过删除，否则删掉的就是马上要被覆盖的那个文件。
         // 删除失败只计入 IO 失败、不中断：当前文件照常改名落地，源图保持原样。
         if (opt.delete_input)
         {
-            if (path_equal_ci(outpath, inpath))
+            if (path_equal_ci(w.outpath, *w.inpath))
             {
                 if (opt.verbose)
-                    log_err("input kept (output overwrites it): %s\n", iu_to_utf8(inpath).c_str());
+                    log_err("input kept (output overwrites it): %s\n", iu_to_utf8(*w.inpath).c_str());
             }
             else
             {
                 std::error_code ec;
-                std::filesystem::remove(iu_fs_path(inpath), ec);
+                std::filesystem::remove(iu_fs_path(*w.inpath), ec);
                 if (ec)
                 {
-                    log_err("cannot delete input: %s\n", iu_to_utf8(inpath).c_str());
+                    log_err("cannot delete input: %s\n", iu_to_utf8(*w.inpath).c_str());
                     io_failures++;
                 }
                 else if (opt.verbose)
                 {
-                    log_err("deleted input: %s\n", iu_to_utf8(inpath).c_str());
+                    log_err("deleted input: %s\n", iu_to_utf8(*w.inpath).c_str());
                 }
             }
         }
+
         // 改名成目标：同一目录内 rename，不跨盘搬运。失败时目标保持原样，临时文件保留（内容是完整
         // 产物，路径写进日志供手工恢复），该文件按 IO 失败计。
         // 目标已存在时改到它在盘上的真实名字上：否则原地覆盖会把源文件目录项的拼写改成本次 outpath
         // 的拼写（A.PNG + 同格式 → A.png），用户看到的名字被改而内容无误。
         {
             std::error_code rec;
-            const path_t realname = case_variant_entry_name(outpath);
+            const path_t realname = case_variant_entry_name(w.outpath);
             if (!realname.empty())
-                outpath = iu_fs_path_w(iu_fs_path(outpath).parent_path() / iu_fs_path(realname));
-            std::filesystem::rename(iu_fs_path(tmppath), iu_fs_path(outpath), rec);
+                w.outpath = iu_fs_path_w(iu_fs_path(w.outpath).parent_path() / iu_fs_path(realname));
+            std::filesystem::rename(iu_fs_path(tmppath), iu_fs_path(w.outpath), rec);
             if (rec)
             {
                 log_err("temp file kept: %s\n", iu_to_utf8(tmppath).c_str());
-                fail(false, "cannot write output", outpath);
-                continue;
+                fail(false, "cannot write output", w.outpath);
+                return StageResult::Failed;
             }
         }
+
         // 逐文件成功行输出到 stdout（GUI 解析 " done" 后缀显示 ✔；UTF-8）
-        log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(outpath).c_str());
-        if (single_file && opt.suffix == SUFFIX_FOLDER && path_equal_ci(outpath, inpath))
-            overwrote_input = inpath;
+        log_out("%s -> %s done\n", iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(w.outpath).c_str());
+        if (single_file && opt.suffix == SUFFIX_FOLDER && path_equal_ci(w.outpath, *w.inpath))
+            overwrote_input = *w.inpath;
 
         advance_progress();
+        return StageResult::Ok;
     }
 
-    log_out("done\n");
-
-    // 覆盖不可撤销，按四态口径在输出日志最末尾提示（只在确实原地覆盖时出现）
-    if (!overwrote_input.empty())
-        log_out("output overwrote the input file: %s\n", iu_to_utf8(overwrote_input).c_str());
-
-    if (infer_failures > 0)
+    int run()
     {
-        log_err("finished with %d inference failures\n", infer_failures);
-        return EXIT_INFER;
+        for (int i = 0; i < total; i++)
+        {
+            // 检查点：每个文件开始处理前
+            if (cancel_requested())
+                return EXIT_CANCELLED;
+
+            FileWork w;
+            if (!decode_file(i, w))
+                continue;
+
+            const StageResult transformed = transform_file(i, w);
+            if (transformed == StageResult::Cancelled)
+                return EXIT_CANCELLED;
+            if (transformed == StageResult::Failed)
+                continue;
+
+            const StageResult committed = commit_file(w);
+            if (committed == StageResult::Cancelled)
+                return EXIT_CANCELLED;
+        }
+
+        log_out("done\n");
+
+        // 覆盖不可撤销，按四态口径在输出日志最末尾提示（只在确实原地覆盖时出现）
+        if (!overwrote_input.empty())
+            log_out("output overwrote the input file: %s\n", iu_to_utf8(overwrote_input).c_str());
+
+        if (infer_failures > 0)
+        {
+            log_err("finished with %d inference failures\n", infer_failures);
+            return EXIT_INFER;
+        }
+        if (io_failures > 0)
+        {
+            log_err("finished with %d io failures\n", io_failures);
+            return EXIT_IO;
+        }
+        return EXIT_OK;
     }
-    if (io_failures > 0)
-    {
-        log_err("finished with %d io failures\n", io_failures);
-        return EXIT_IO;
-    }
-    return EXIT_OK;
+};
+
+template <typename Engine>
+static int run_files(Engine* engine, const std::wstring& models_dir, const ModelInfo& mi,
+                     const std::vector<path_t>& input_files, const std::vector<path_t>& output_files,
+                     bool single_file, bool denoise_per_file, int denoise_level,
+                     const std::vector<int>& probed_levels,
+                     const NamingSegments& naming, const RunOptions& opt)
+{
+    FilePipeline<Engine> pipeline(engine, models_dir, mi, input_files, output_files, single_file,
+                                  denoise_per_file, denoise_level, probed_levels, naming, opt);
+    return pipeline.run();
 }
 
 // 引擎主体：由导出面 iu_run 包裹（异常不得逃出 DLL 边界）

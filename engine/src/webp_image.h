@@ -4,11 +4,10 @@
 // webp image decoder and encoder with libwebp
 // 适配自 nihui/realcugan-ncnn-vulkan（MIT），改动：
 //   1. 解码输出统一 RGB(A) 通道序（原 Windows 分支为 BGR(A)，配合 WIC；本引擎用 stb，全链路 RGB）
-//   2. webp_save 增加有损质量参数（0-100，对应规格的 -q/--quality）
+//   2. 编码只产出内存字节（写盘由调用方统一走临时文件流程），有损质量参数 0-100
 #include <stdio.h>
 #include <stdlib.h>
-#include <string>
-#include "iu_path.h"
+#include <vector>
 #include "webp/decode.h"
 #include "webp/encode.h"
 
@@ -50,17 +49,22 @@ unsigned char* webp_load(const unsigned char* buffer, int len, int* w, int* h, i
     return pixeldata;
 }
 
-// 返回值：1 = 成功；0 = 编码失败；-1 = 写盘失败（打不开或写入不完整）
-int webp_save(const wchar_t* filepath, int w, int h, int c, const unsigned char* pixeldata, float quality)
+// 内存编码：成功返回 true 且 out 为编码后的字节；失败返回 false
+// lossless 为真时忽略 quality；通道数只支持 3（RGB）/ 4（RGBA）
+static bool webp_encode(const unsigned char* pixeldata, int w, int h, int c, float quality, bool lossless,
+                        std::vector<unsigned char>& out)
 {
-    int ret = 0;
-
     uint8_t* output = 0;
     size_t length = 0;
 
-    FILE* fp = 0;
-
-    if (c == 3)
+    if (lossless)
+    {
+        if (c == 3)
+            length = WebPEncodeLosslessRGB(pixeldata, w, h, w * 3, &output);
+        else if (c == 4)
+            length = WebPEncodeLosslessRGBA(pixeldata, w, h, w * 4, &output);
+    }
+    else if (c == 3)
     {
         // 有损编码，quality 0-100
         length = WebPEncodeRGB(pixeldata, w, h, w * 3, quality, &output);
@@ -70,83 +74,15 @@ int webp_save(const wchar_t* filepath, int w, int h, int c, const unsigned char*
         // RGBA 有损编码（alpha 保留）
         length = WebPEncodeRGBA(pixeldata, w, h, w * 4, quality, &output);
     }
-    else
-    {
-        // unsupported channel type
-    }
 
     if (length == 0)
-        goto RETURN;
-
-    fp = iu_fopen(path_t(filepath), "wb");
-    if (!fp)
     {
-        ret = -1;
-        goto RETURN;
+        if (output) WebPFree(output);
+        return false;
     }
-
-    // 写盘失败不能报成功（原实现忽略 fwrite 返回值 → 编码“成功”但文件残缺）
-    if (fwrite(output, 1, length, fp) != length)
-    {
-        ret = -1;
-        goto RETURN;
-    }
-
-    ret = 1;
-
-RETURN:
-    if (output) WebPFree(output);
-    if (fp) fclose(fp);
-
-    return ret;
-}
-
-// 无损编码（alpha 保留）；返回值语义同 webp_save
-int webp_save_lossless(const wchar_t* filepath, int w, int h, int c, const unsigned char* pixeldata)
-{
-    int ret = 0;
-
-    uint8_t* output = 0;
-    size_t length = 0;
-
-    FILE* fp = 0;
-
-    if (c == 3)
-    {
-        length = WebPEncodeLosslessRGB(pixeldata, w, h, w * 3, &output);
-    }
-    else if (c == 4)
-    {
-        length = WebPEncodeLosslessRGBA(pixeldata, w, h, w * 4, &output);
-    }
-    else
-    {
-        // 不支持的通道数
-    }
-
-    if (length == 0)
-        goto RETURN;
-
-    fp = iu_fopen(path_t(filepath), "wb");
-    if (!fp)
-    {
-        ret = -1;
-        goto RETURN;
-    }
-
-    if (fwrite(output, 1, length, fp) != length)
-    {
-        ret = -1;
-        goto RETURN;
-    }
-
-    ret = 1;
-
-RETURN:
-    if (output) WebPFree(output);
-    if (fp) fclose(fp);
-
-    return ret;
+    out.assign(output, output + length);
+    WebPFree(output);
+    return true;
 }
 
 #endif // WEBP_IMAGE_H
