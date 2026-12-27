@@ -1,8 +1,6 @@
-using System.Diagnostics;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -63,10 +61,6 @@ public partial class MainWindow : Window
     private List<ModelEntry> _models = new();
     // 并发保护就是 StartButton.IsEnabled（工单 27 后引擎在进程内同步跑，没有可等待的 Process 对象）
 
-    // 工单 20：ETA 估算
-    private readonly Stopwatch _etaStopwatch = new();
-    private int _etaLastDone;
-
     // 工单 13：滑条 ↔ 输入框同步的重入保护
     private int _quality = 90;
 
@@ -74,11 +68,9 @@ public partial class MainWindow : Window
     // （下拉项按模型能力动态增删，缺档位的模型上“序号”不再等于“档位”）
     private readonly List<int> _denoiseLevels = new();
 
-    // 工单 49：降噪档位记忆（内存态，退出时随 OnClosing 一次性落盘）——
-    // 档位齐备的模型共用 _denoiseGlobal，档位不齐的模型各自写 _denoiseByModel；
+    // 降噪档位记忆（内存态，退出时随 OnClosing 一次性落盘）；
     // 程序化设置 SelectedIndex（恢复记忆/回退默认）由 _suppressDenoiseWrite 拦住，不写回记忆
-    private int _denoiseGlobal = -1;
-    private readonly Dictionary<string, int> _denoiseByModel = new();
+    private readonly DenoiseMemory _denoiseMemory = new();
     private bool _suppressDenoiseWrite;
 
     // 工单 42：降采样滤镜的 token ↔ 标签表已移到 SettingsStore（单一定义来源）——
@@ -158,11 +150,9 @@ public partial class MainWindow : Window
         };
         ConvertOnlyCheck.IsChecked = _convertOnly;
         ApplyConvertOnlyState();
-        // 工单 49：降噪记忆初值 —— 与后缀开关同理（RestoreSettings 在 models 缺失时早退，
-        // 若只在那里读，“退出时写回”会拿初值把用户存的档位抹成默认）
-        _denoiseGlobal = s.Denoise;
-        foreach (var kv in s.DenoiseByModel)
-            _denoiseByModel[kv.Key] = kv.Value;
+        // 降噪记忆初值：与后缀开关同理（RestoreSettings 在 models 缺失时早退，
+        // 若只在那里读，退出时写回会拿初值把用户存的档位抹成默认）
+        _denoiseMemory.LoadFrom(s);
         RestoreWindowBounds(s);
         Loaded += OnLoaded;
     }
@@ -314,53 +304,19 @@ public partial class MainWindow : Window
         }
         DenoiseHint.Visibility = m.SupportsDenoise ? Visibility.Collapsed : Visibility.Visible;
         DenoiseBox.IsEnabled = m.SupportsDenoise;
-        // 记忆值只在当前模型的可用集合内才采用（齐备读全局槽 / 不齐读自己的独立槽），
-        // 否则回退本模型的默认档（例：全局记忆「低」→ 切到只有 无/高 的 pro 落「高」）
-        var remembered = ReadDenoiseMemory(m);
-        var denoiseIdx = _denoiseLevels.IndexOf(remembered);
-        if (denoiseIdx < 0)
-        {
-            // 记忆不可用（清单档位变更 / 手改出的非法值）→ 回退默认档，并把**本模型正在用的那个槽**
-            // 规范化为生效值，下次落盘即写回合法值（否则界面恒默认、ini 恒旧值）。只改本槽，
-            // 其余槽（如齐备模型共用的全局槽）原样保留；此处仍被抑制标志包着，不走用户选择写回
-            remembered = m.DefaultDenoiseLevel;
-            WriteDenoiseMemory(m, remembered);
-            denoiseIdx = _denoiseLevels.IndexOf(remembered);
-        }
-        DenoiseBox.SelectedIndex = denoiseIdx;
+        // 记忆值只在当前模型的可用集合内才采用；否则回退本模型的默认档，
+        // 并把本模型正在用的那个槽规范化为生效值（只改本槽，其余槽原样保留）
+        DenoiseBox.SelectedIndex = _denoiseMemory.ResolveSelectedIndex(m, _denoiseLevels);
         _suppressDenoiseWrite = false;
     }
 
-    // 工单 49：降噪记忆分槽规则的**单一来源**（哪个模型读写哪个槽只写在这一对方法里）：
-    // 齐备档位 → 全局槽；档位不齐且支持降噪 → 自己的独立槽（无记录则默认档）；其余（不支持降噪）无槽
-    private int ReadDenoiseMemory(ModelEntry m)
-    {
-        if (m.DenoiseComplete)
-            return _denoiseGlobal;
-        if (m.HasOwnDenoiseSlot && _denoiseByModel.TryGetValue(m.Id, out var saved))
-            return saved;
-        return m.DefaultDenoiseLevel;
-    }
-
-    // 工单 49：把档位写进本模型该用的槽（不支持降噪的模型没有槽，不写）
-    private void WriteDenoiseMemory(ModelEntry m, int level)
-    {
-        if (m.DenoiseComplete)
-            _denoiseGlobal = level;
-        else if (m.HasOwnDenoiseSlot)
-            _denoiseByModel[m.Id] = level;
-    }
-
-    // 工单 49：选档写回记忆槽（齐备档位 → 全局槽；不齐档位 → 各自独立槽），退出时随 OnClosing 落盘；
+    // 选档写回记忆槽（齐备档位 → 全局槽；不齐档位 → 各自独立槽），退出时随 OnClosing 落盘；
     // OnModelChanged 内部的程序化设置由 _suppressDenoiseWrite 拦掉，否则恢复记忆时的回退默认会改写记忆
     private void OnDenoiseChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressDenoiseWrite || _models.Count == 0 || ModelBox.SelectedIndex < 0)
             return;
-        var dSel = DenoiseBox.SelectedIndex;
-        if (dSel < 0 || dSel >= _denoiseLevels.Count)
-            return;
-        WriteDenoiseMemory(_models[ModelBox.SelectedIndex], _denoiseLevels[dSel]);
+        _denoiseMemory.CommitSelection(_models[ModelBox.SelectedIndex], _denoiseLevels, DenoiseBox.SelectedIndex);
     }
 
     // ---- 工单 13 → v0.2.4：质量去滑条，真源为 _quality，输入框失焦规整 ----
@@ -446,29 +402,31 @@ public partial class MainWindow : Window
         var convertOnly = _convertOnly;
         var m = convertOnly ? null : _models[ModelBox.SelectedIndex];
         // 参数走数组（P/Invoke wchar_t**），无需引号转义；超分模式下 --models-dir 由 GUI 显式传入
-        var args = new List<string> { "-i", input };
-        if (!convertOnly)
+        var args = new List<string>();
+        if (!EngineArgs.TryBuild(new EngineArgsRequest
+            {
+                Input = input,
+                ConvertOnly = convertOnly,
+                ModelId = m?.Id,
+                ModelsDir = _modelsDir,
+                ScaleMode = ModeScale.IsChecked == true ? "ratio" : ModeWidth.IsChecked == true ? "width" : "height",
+                ScaleText = ScaleBox.SelectedItem?.ToString(),
+                WidthText = WidthBox.Text,
+                HeightText = HeightBox.Text,
+                DenoiseIndex = DenoiseBox.SelectedIndex,
+                DenoiseLevels = _denoiseLevels,
+                DownFilterIndex = DownFilterBox.SelectedIndex,
+                OutputFormatIndex = FormatBox.SelectedIndex,
+                Quality = _quality,
+                AddSuffix = _addSuffix,
+                DeleteInput = _deleteInput,
+                SequenceRename = _sequenceRename,
+                Convert = _convertSettings,
+            }, args, out var argError))
         {
-            args.Add("-m");
-            args.Add(m.Id);
-            args.Add("--models-dir");
-            args.Add(_modelsDir);
-        }
-        // 添加后缀四态：段落在输出文件夹名还是产物文件名上（引擎侧 --no-rename 是 none 的同义写法）
-        args.Add("--suffix");
-        args.Add(_addSuffix);
-        // 工单 69：产物写盘成功后删除输入文件（引擎侧在产物与输入同路径时跳过删除）
-        if (_deleteInput)
-            args.Add("--delete-input");
-        // 序列化重命名：产物名主干换成按自然序发的编号（引擎侧每目录各自从 001 起）
-        if (_sequenceRename)
-            args.Add("--sequence");
-
-        if (convertOnly)
-            AppendConvertArgs(args);
-        else if (!AppendUpscaleArgs(args))
+            MessageBox.Show(argError, "提示");
             return;
-        args.Add("-v"); // 逐文件明细（stderr）
+        }
 
         if (convertOnly)
             Log($"开始：{Path.GetFileName(input)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）");
@@ -480,174 +438,45 @@ public partial class MainWindow : Window
         Progress.Value = 0;
         ProgressText.Text = "";
         LogBox.Clear();
-        _etaStopwatch.Restart();
-        _etaLastDone = 0;
+        var output = new EngineOutputAdapter();
+        output.Begin();
 
         var exitCode = await Task.Run(() => EngineClient.Run(
             args.ToArray(),
-            line =>
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    if (line.StartsWith("progress "))
-                    {
-                        var parts = line.Split(' ');
-                        if (parts.Length == 2 && int.TryParse(parts[1].Split('/')[0], out var d)
-                            && int.TryParse(parts[1].Split('/')[1], out var t))
-                        {
-                            Progress.Value = 100.0 * d / Math.Max(1, t);
-                            // 工单 20：预计剩余时间（已完成文件滑动平均 × 剩余数）
-                            if (d > _etaLastDone)
-                            {
-                                if (t <= 1)
-                                {
-                                    ProgressText.Text = $"{d}/{t}";
-                                }
-                                else
-                                {
-                                    var avgSec = _etaStopwatch.Elapsed.TotalSeconds / d;
-                                    var remain = TimeSpan.FromSeconds(avgSec * (t - d));
-                                    var eta = d >= 2
-                                        ? $" · 预计剩余 {(remain.TotalHours >= 1 ? remain.ToString(@"h\:mm\:ss") : remain.ToString(@"mm\:ss"))}"
-                                        : " · 预计剩余 估算中…";
-                                    ProgressText.Text = $"{d}/{t}{eta}";
-                                }
-                                _etaLastDone = d;
-                            }
-                        }
-                    }
-                    else if (line == "done")
-                    {
-                        Progress.Value = 100;
-                        ProgressText.Text = "完成";
-                    }
-                    else if (line.EndsWith(" done"))
-                    {
-                        // 引擎成功行："<输入路径> -> <输出路径> done"（工单 17 起在 stdout，UTF-8）
-                        var body = line[..^5];
-                        var outPath = body.Split(" -> ")[^1];
-                        Log("✔ 成功：" + Path.GetFileName(outPath.Trim()));
-                    }
-                    else
-                    {
-                        Log(line);
-                    }
-                });
-            },
-            line =>
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    if (line.StartsWith("inference failed: ") || line.StartsWith("decode image failed: ")
-                        || line.StartsWith("encode image failed: ") || line.StartsWith("cannot write output: "))
-                        Log("✘ 失败：" + line[(line.IndexOf(':') + 2)..]);
-                    else
-                        Log(line);
-                });
-            }));
+            line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStdoutLine(line))),
+            line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStderrLine(line)))));
 
         StartButton.IsEnabled = true;
         CancelButton.IsEnabled = false;
-        _etaStopwatch.Stop();
+        output.End();
 
         // 退出码 4 = 已取消：进度文字显示「已取消」，已完成进度值保持显示
-        if (exitCode == 4)
-            ProgressText.Text = "已取消";
+        var cancelText = EngineExit.ProgressTextFor(exitCode);
+        if (cancelText != null)
+            ProgressText.Text = cancelText;
 
-        // 工单 15：异常退出码（如 0xC0000005）翻译为崩溃提示
-        var summary = exitCode switch
-        {
-            0 => "处理完成",
-            1 => "失败：参数错误",
-            2 => "失败：模型或推理错误",
-            3 => "失败：文件读取/写入错误",
-            4 => "已取消",
-            _ => $"失败：引擎异常崩溃（退出码 {exitCode}）"
-        };
+        var summary = EngineExit.Summary(exitCode);
         Log($"引擎退出码 {exitCode} —— {summary}");
         // 清空输入文件：仅转换模式生效，任务结束（成功/部分失败/取消）后清空输入，不删源文件
         if (convertOnly && _convertSettings.ClearInput)
             InputBox.Text = "";
-        // 工单 26：任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation；取消不提示）；汇总在日志区
+        // 任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation；取消不提示）；汇总在日志区
         if (exitCode == 0)
             SystemSounds.Asterisk.Play();
-        else if (exitCode != 4)
+        else if (exitCode != EngineExit.Cancelled)
             SystemSounds.Exclamation.Play();
     }
 
-    // 超分模式参数（模型、尺寸模式、降噪、降采样滤镜、输出格式与质量）；返回 false 表示输入校验失败
-    private bool AppendUpscaleArgs(List<string> args)
+    private void ApplyEngineUpdate(EngineLineUpdate update)
     {
-        if (ModeScale.IsChecked == true)
-        {
-            if (ScaleBox.SelectedItem == null) { MessageBox.Show("请选择倍率", "提示"); return false; }
-            args.Add("-s");
-            args.Add(ScaleBox.SelectedItem.ToString());
-        }
-        else if (ModeWidth.IsChecked == true)
-        {
-            if (!int.TryParse(WidthBox.Text, out var w) || w <= 0) { MessageBox.Show("请输入有效的目标宽度", "提示"); return false; }
-            args.Add("--width");
-            args.Add(w.ToString());
-        }
-        else
-        {
-            if (!int.TryParse(HeightBox.Text, out var h) || h <= 0) { MessageBox.Show("请输入有效的目标高度", "提示"); return false; }
-            args.Add("--height");
-            args.Add(h.ToString());
-        }
-
-        // 降噪：自动 → auto；无 → none；低/中/高 → low/mid/high
-        var dSel = DenoiseBox.SelectedIndex;
-        var dLvl = (dSel >= 0 && dSel < _denoiseLevels.Count) ? _denoiseLevels[dSel] : -1;
-        args.Add("--denoise");
-        args.Add(SettingsStore.DenoiseTokenOfLevel(dLvl));
-
-        // 降采样滤镜（只在缩小路径生效；倍率模式下引擎忽略该参数）
-        args.Add("--down-filter");
-        args.Add(SettingsStore.DownFilterTokenAt(DownFilterBox.SelectedIndex));
-
-        // 输出格式取 token（下拉第 4 项「与输入格式相同」= same）
-        var fmtToken = SettingsStore.OutputFormatTokenAt(FormatBox.SelectedIndex);
-        args.Add("-f");
-        args.Add(fmtToken);
-        // 质量参数只对 jpg/webp 生效（PNG 无损忽略它）；「与输入格式相同」时格式逐文件才定，
-        // 故照样传 -q —— 落到 PNG 的那几个文件引擎会忽略它
-        if (fmtToken != "png")
-        {
-            args.Add("-q");
-            args.Add(_quality.ToString());
-        }
-        return true;
-    }
-
-    // 只转换不超分模式参数：目标格式与对应编码设置；不传模型、尺寸模式与降噪
-    private void AppendConvertArgs(List<string> args)
-    {
-        args.Add("--convert-only");
-        args.Add("-f");
-        args.Add(_convertSettings.TargetFormat);
-        if (_convertSettings.TargetFormat == "jpg")
-        {
-            args.Add("-q");
-            args.Add(_convertSettings.JpgQuality.ToString());
-            args.Add("--subsampling");
-            args.Add(_convertSettings.JpgSubsampling);
-        }
-        else if (_convertSettings.TargetFormat == "png")
-        {
-            args.Add("--png-alpha");
-            args.Add(_convertSettings.PngKeepAlpha ? "keep" : "white");
-        }
-        else if (_convertSettings.WebpLossless)
-        {
-            args.Add("--webp-lossless");
-        }
-        else
-        {
-            args.Add("-q");
-            args.Add(_convertSettings.WebpQuality.ToString());
-        }
+        if (update == null)
+            return;
+        if (update.ProgressValue.HasValue)
+            Progress.Value = update.ProgressValue.Value;
+        if (update.ProgressText != null)
+            ProgressText.Text = update.ProgressText;
+        if (update.LogLine != null)
+            Log(update.LogLine);
     }
 
     private static string ConvertFormatLabel(string fmt)
@@ -733,13 +562,10 @@ public partial class MainWindow : Window
         s.ConvertWebpQuality = _convertSettings.WebpQuality;
         s.ConvertWebpLossless = _convertSettings.WebpLossless;
 
-        // 工单 49：降噪记忆 —— 全局槽写当前值，独立槽按已加载模型清单生成（没被用户碰过的模型
+        // 降噪记忆：全局槽写当前值，独立槽按已加载模型清单生成（没被用户碰过的模型
         // 写其默认档，键因此在 setting.ini 里总是可见）；键名按 ini 语法回读
         // （见 SettingsStore.IsDenoiseModelIdStorable）
-        s.Denoise = _denoiseGlobal;
-        foreach (var m in _models)
-            if (m.HasOwnDenoiseSlot && SettingsStore.IsDenoiseModelIdStorable(m.Id))
-                s.DenoiseByModel[m.Id] = ReadDenoiseMemory(m);
+        _denoiseMemory.SaveTo(s, _models);
 
         // 工单 25：窗口几何 —— 最大化/最小化时记 RestoreBounds（还原态坐标），否则记当前值
         var wb = WindowState == WindowState.Maximized || WindowState == WindowState.Minimized
@@ -752,283 +578,6 @@ public partial class MainWindow : Window
         s.WindowMaximized = WindowState == WindowState.Maximized ? 1 : 0;
 
         SettingsStore.Save(s);
-    }
-}
-
-// ---- 工单 14：setting.ini 读写（exe 同目录，Windows ini 风格，对齐 waifu2x-caffe） ----
-public class SettingsStore
-{
-    public string ModelId = "";
-    public string ScaleMode = "ratio"; // ratio | width | height
-    public int Scale;                  // 倍率模式的倍数值（如 2）；0 = 无记录
-    public int ScaleWidth;             // 指定宽值；0 = 无记录
-    public int ScaleHeight;
-    // 工单 71：输出格式 token（默认 JPG；"same" = 逐文件跟随输入格式）
-    public string OutputExt = OutputFormatTokens[DefaultOutputFormatIndex];
-    public int OutputQuality = -1;     // -1 = 无记录
-    // 工单 42：降采样滤镜 token（lanczos/catmullrom/bicubic/box；界面 Bicubic 的核是 Mitchell-Netravali）；
-    // 默认项见 DefaultDownFilterIndex（工单 59）
-    public string DownFilter = DownFilterTokens[DefaultDownFilterIndex];
-    // 添加后缀四态 token（both/folder/file/none）：段落在输出文件夹名上还是产物文件名上
-    public string AddSuffix = DefaultAddSuffixToken;
-    // 工单 69：产物写盘成功后是否删除输入文件（true = 开；setting.ini 键 LastDeleteInput）
-    public bool DeleteInput = DefaultDeleteInput;
-    // 序列化重命名开关（true = 开；setting.ini 键 LastSeqRename）
-    public bool SequenceRename = DefaultSequenceRename;
-    // 格式转换：勾选状态与设置窗口各项（默认值见格式转换分册）
-    public bool ConvertOnly;
-    public string ConvertTargetFormat = "jpg"; // jpg | png | webp
-    public bool ConvertClearInput;
-    public int ConvertJpgQuality = 90;
-    public string ConvertJpgSubsampling = "420"; // 420 | 422 | 444
-    public bool ConvertPngKeepAlpha = true;
-    public int ConvertWebpQuality = 90;
-    public bool ConvertWebpLossless;
-    // 工单 49：降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
-    // DenoiseByModel 是档位不齐的模型各自的独立槽（LastDenoise_<modelId>；无键 = 无记录 → 回退默认档）
-    public int Denoise = -1;
-    public Dictionary<string, int> DenoiseByModel = new();
-
-    // 工单 71：输出格式的 token ↔ 界面标签（**单一定义来源**，照 DownFilterTokens/Labels 模式；
-    // 界面项由本表填充，序号 ↔ token 只经下面两个 helper）。"same" = 逐文件跟随输入格式，
-    // 产物扩展名保留输入的拼写（.jpeg 就写 .jpeg；编码器归一到 jpg）
-    internal static readonly string[] OutputFormatTokens = { "jpg", "png", "webp", "same" };
-    internal static readonly string[] OutputFormatLabels = { "JPG", "PNG", "WebP", "与输入格式相同" };
-
-    // 默认输出格式 = 表第 0 项（JPG）—— 字段初值、ini 未命中回退、越界回退三处都指向它
-    internal const int DefaultOutputFormatIndex = 0;
-
-    // 下拉当前选中项 → token（未选中/越界回退默认项）
-    internal static string OutputFormatTokenAt(int selectedIndex)
-        => OutputFormatTokens[selectedIndex >= 0 && selectedIndex < OutputFormatTokens.Length ? selectedIndex : DefaultOutputFormatIndex];
-
-    // ini 的 token → 下拉序号（不在表内 → 默认项）
-    internal static int OutputFormatIndexFrom(string token)
-    {
-        var i = Array.IndexOf(OutputFormatTokens, token);
-        return i >= 0 ? i : DefaultOutputFormatIndex;
-    }
-
-    // 工单 42：降采样滤镜的 token ↔ 界面标签（**单一定义来源**；界面项与 setting.ini 校验共用）。
-    // 注意：界面 Bicubic 的核是 Mitchell-Netravali，界面 Catmull-Rom 的核是 Catmull-Rom
-    internal static readonly string[] DownFilterTokens = { "lanczos", "catmullrom", "bicubic", "box" };
-    internal static readonly string[] DownFilterLabels = { "Lanczos", "Catmull-Rom", "Bicubic", "Box" };
-
-    // 工单 59：「默认 Lanczos」的**单一定义来源** —— 默认项 = 表第 0 项（与引擎侧以 0 为默认一致）。
-    // 字段初值、ini 未命中回退、token 取值的越界回退、界面恢复的越界回退四处都指向它，
-    // 「默认项」的字面量只此一处；界面标签的 "Lanczos"（DownFilterLabels[0]）是显示名，另一回事
-    internal const int DefaultDownFilterIndex = 0;
-
-    // 下拉当前选中项 → 引擎 token（未选中/越界回退默认项，与引擎侧以 0 为默认一致）
-    internal static string DownFilterTokenAt(int selectedIndex)
-        => DownFilterTokens[selectedIndex >= 0 && selectedIndex < DownFilterTokens.Length ? selectedIndex : DefaultDownFilterIndex];
-
-    // 添加后缀四态：界面标签 ↔ 引擎 token / setting.ini 值（**单一定义来源**，照 DownFilterTokens/Labels 模式；
-    // 界面项由本表填充，序号 ↔ token 只经下面的 helper，调项序不会静默换义）
-    internal static readonly string[] AddSuffixTokens = { "both", "folder", "file", "none" };
-    internal static readonly string[] AddSuffixLabels = { "开（两者）", "开（文件夹）", "开（文件）", "关" };
-
-    // 「默认开（两者）」的**单一定义来源**：字段初值、下拉未选中/越界回退、ini 缺键/非法值回退都指向它
-    internal const int DefaultAddSuffixIndex = 0;
-    internal static readonly string DefaultAddSuffixToken = AddSuffixTokens[DefaultAddSuffixIndex];
-
-    // 删除输入文件开关的项 ↔ 语义（「开/关」字面量只此一处；界面项由本表填充，
-    // 序号 ↔ 布尔只经下面两个 helper，调项序不会静默反相）
-    internal static readonly string[] SwitchLabels = { "开", "关" };
-
-    // setting.ini 的 LastAddSuffix → token：旧值 1/0 迁移（1 = 开（两者）、0 = 关），
-    // 缺键 / 非法值回退开（两者）
-    internal static string AddSuffixTokenFrom(string raw)
-    {
-        var token = raw == "1" ? "both" : raw == "0" ? "none" : raw;
-        return Array.IndexOf(AddSuffixTokens, token) >= 0 ? token : DefaultAddSuffixToken;
-    }
-
-    // 下拉选中项 → token（未选中/越界回退默认项）
-    internal static string AddSuffixTokenAt(int selectedIndex)
-        => AddSuffixTokens[selectedIndex >= 0 && selectedIndex < AddSuffixTokens.Length ? selectedIndex : DefaultAddSuffixIndex];
-
-    // ini 值 / token → 下拉序号
-    internal static int AddSuffixIndexFrom(string raw)
-        => Array.IndexOf(AddSuffixTokens, AddSuffixTokenFrom(raw));
-
-    // 工单 69：「删除输入文件默认关」的单一定义来源（删除不可逆，默认必须关）
-    internal const bool DefaultDeleteInput = false;
-
-    // 「序列化重命名默认关」的单一定义来源（字段初值、ini 缺键/非法值回退都指向它）
-    internal const bool DefaultSequenceRename = false;
-
-    // 下拉当前选中项 → 开关值：指到表内的项（0 = 开 / 1 = 关）按表判，**未选中/越界才回退
-    // 调用方给的 fallback**（即各自的 Default*）—— 回退分支不吞合法项，默认值翻转也不改表内语义。
-    // 与 SwitchIndexFrom 在 0 / 1 两态上互为逆。（与 Load 的 ini 校验是两件事：那里只认 "1" / "0"，
-    // 这里只处理「界面没选中」）
-    internal static bool SwitchEnabledFromIndex(int selectedIndex, bool fallback)
-        => selectedIndex >= 0 && selectedIndex < SwitchLabels.Length ? selectedIndex == 0 : fallback;
-
-    internal static int SwitchIndexFrom(bool enabled) => enabled ? 0 : 1;
-
-    // 工单 49：降噪档位表（**单一定义来源**，照 DownFilterTokens/Labels 模式）——下标 = 档位 + 1
-    // （0 = 自动 = -1 档 …）；界面标签、setting.ini token、引擎取值三处共用
-    internal static readonly string[] DenoiseLabels = { "自动", "无", "低", "中", "高" };
-    internal static readonly string[] DenoiseTokens = { "auto", "none", "low", "mid", "high" };
-
-    // 工单 49：档位域由表长派生（下标 = 档位 + 1 → 档位 ∈ [-1, 表长 - 2]）——往表里加档时，
-    // ModelEntry 的可用档位枚举与下面的下标边界自动跟上，不必再改字面量
-    internal static IEnumerable<int> AllDenoiseLevels => Enumerable.Range(-1, DenoiseTokens.Length);
-    internal static int MaxDenoiseLevel => DenoiseTokens.Length - 2;
-
-    // 档位 → 表下标；域外**不静默当「自动」**（lessons §3.11 教训①：值来自另一个集合的查表
-    // 先 find 再取值）。调用点传入的都是经 ModelEntry.IsDenoiseLevelAvailable / Load 校验过的档位，
-    // 域外即代码错误
-    private static int DenoiseIndex(int level) => level >= -1 && level <= MaxDenoiseLevel
-        ? level + 1
-        : throw new ArgumentOutOfRangeException(nameof(level), level, "降噪档位不在档位表内");
-
-    internal static string DenoiseLabelOfLevel(int level) => DenoiseLabels[DenoiseIndex(level)];
-    internal static string DenoiseTokenOfLevel(int level) => DenoiseTokens[DenoiseIndex(level)];
-
-    // token → 档位；非法 token 返回 -2（不是合法档位，调用方据此回退默认档）
-    internal static int DenoiseLevelOfToken(string token) => Array.IndexOf(DenoiseTokens, token) - 1;
-
-    // 工单 49：独立槽的键前缀（LastDenoise_<modelId>）。键名按 ini 语法回读（行内第一个 '=' 切分、
-    // 键名去首尾空白），故只在 modelId 能原样往返时才建键
-    private const string DenoiseModelKeyPrefix = "LastDenoise_";
-
-    // 工单 49：modelId 能否安全当独立槽键名（含 '=' / 换行 / 首尾空白 → 写得出读不回）。
-    // Save 时跳过这类模型 → 它们的档位只在本次会话内记忆，下次启动回退默认档
-    internal static bool IsDenoiseModelIdStorable(string modelId)
-        => !string.IsNullOrEmpty(modelId) && modelId.Trim() == modelId
-           && modelId.IndexOf('=') < 0 && modelId.IndexOf('\r') < 0 && modelId.IndexOf('\n') < 0;
-
-    // 工单 25：窗口几何（MinValue/0 = 无记录）
-    public int WindowLeft = int.MinValue;
-    public int WindowTop = int.MinValue;
-    public int WindowWidth;
-    public int WindowHeight;
-    public int WindowMaximized;        // 1 = 上次关闭时最大化
-
-    private static string SettingsPath => Path.Combine(AppContext.BaseDirectory, "setting.ini");
-
-    public static SettingsStore Load()
-    {
-        var s = new SettingsStore();
-        try
-        {
-            if (!File.Exists(SettingsPath))
-                return s;
-            var map = new Dictionary<string, string>();
-            foreach (var raw in File.ReadLines(SettingsPath))
-            {
-                var line = raw.Trim();
-                if (line.Length == 0 || line.StartsWith("[") || line.StartsWith("#") || line.StartsWith(";"))
-                    continue;
-                var eq = line.IndexOf('=');
-                if (eq <= 0) continue;
-                map[line[..eq].Trim()] = line[(eq + 1)..].Trim();
-            }
-
-            // 逐项校验，非法值静默回退默认（grilling Q5 决议）
-            s.ModelId = map.TryGetValue("LastModel", out var v) ? v : "";
-            s.ScaleMode = map.TryGetValue("LastScaleMode", out v) && v is "ratio" or "width" or "height" ? v : "ratio";
-            s.Scale = TryPositiveInt(map, "LastScale");
-            s.ScaleWidth = TryPositiveInt(map, "LastScaleWidth");
-            s.ScaleHeight = TryPositiveInt(map, "LastScaleHeight");
-            s.OutputExt = map.TryGetValue("LastOutputExt", out v) && Array.IndexOf(OutputFormatTokens, v) >= 0 ? v : OutputFormatTokens[DefaultOutputFormatIndex];
-            s.OutputQuality = map.TryGetValue("LastOutputQuality", out v) && int.TryParse(v, out var q) ? q : -1;
-            s.DownFilter = map.TryGetValue("LastDownFilter", out v) && Array.IndexOf(DownFilterTokens, v) >= 0 ? v : DownFilterTokens[DefaultDownFilterIndex];
-            // 添加后缀：旧值 1/0 迁移成 both/none，缺键/非法值静默回退开（两者）
-            s.AddSuffix = AddSuffixTokenFrom(map.TryGetValue("LastAddSuffix", out v) ? v : null);
-            // 工单 69：只认 "1" 为开，其余（缺键 / 非法值）一律回退默认**关** —— 删除不可逆，
-            // 不能像上面那样把任何非 "0" 的值（如 "abc"）当成开（评审 P1）
-            s.DeleteInput = map.TryGetValue("LastDeleteInput", out v) ? v == "1" : DefaultDeleteInput;
-            // 序列化重命名：同样只认 "1" 为开，缺键 / 非法值回退默认**关**
-            s.SequenceRename = map.TryGetValue("LastSeqRename", out v) ? v == "1" : DefaultSequenceRename;
-            // 格式转换：开关只认 "1" 为开；目标格式/二次采样系数按合法取值校验；质量 0-100
-            s.ConvertOnly = map.TryGetValue("LastConvertOnly", out v) && v == "1";
-            s.ConvertTargetFormat = map.TryGetValue("LastConvertTargetFormat", out v) && v is "jpg" or "png" or "webp" ? v : "jpg";
-            s.ConvertClearInput = map.TryGetValue("LastConvertClearInput", out v) && v == "1";
-            s.ConvertJpgQuality = TryQuality(map, "LastConvertJpgQuality", 90);
-            s.ConvertJpgSubsampling = map.TryGetValue("LastConvertJpgSubsampling", out v) && v is "420" or "422" or "444" ? v : "420";
-            // 保留透明通道默认开：只有明确写 "0" 才算关
-            s.ConvertPngKeepAlpha = !(map.TryGetValue("LastConvertPngKeepAlpha", out v) && v == "0");
-            s.ConvertWebpQuality = TryQuality(map, "LastConvertWebpQuality", 90);
-            s.ConvertWebpLossless = map.TryGetValue("LastConvertWebpLossless", out v) && v == "1";
-
-            // 工单 49：降噪记忆（全局槽缺键/非法值 → 默认「自动」；独立槽的非法条目丢弃 → 该模型回退默认档）
-            s.Denoise = map.TryGetValue("LastDenoise", out v) ? DenoiseLevelOfToken(v) : -1;
-            if (s.Denoise < -1)
-                s.Denoise = -1;
-            foreach (var kv in map)
-            {
-                if (!kv.Key.StartsWith(DenoiseModelKeyPrefix, StringComparison.Ordinal)
-                    || kv.Key.Length == DenoiseModelKeyPrefix.Length)
-                    continue;
-                var lvl = DenoiseLevelOfToken(kv.Value);
-                if (lvl >= -1)
-                    s.DenoiseByModel[kv.Key[DenoiseModelKeyPrefix.Length..]] = lvl;
-            }
-
-            // 工单 25：窗口几何
-            s.WindowLeft = map.TryGetValue("LastWindowLeft", out v) && int.TryParse(v, out var nl) ? nl : int.MinValue;
-            s.WindowTop = map.TryGetValue("LastWindowTop", out v) && int.TryParse(v, out var nt) ? nt : int.MinValue;
-            s.WindowWidth = TryPositiveInt(map, "LastWindowWidth");
-            s.WindowHeight = TryPositiveInt(map, "LastWindowHeight");
-            s.WindowMaximized = map.TryGetValue("LastWindowMaximized", out v) && v == "1" ? 1 : 0;
-        }
-        catch
-        {
-            // 文件损坏/不可读 → 等同首次运行（grilling Q5 决议：静默回退）
-        }
-        return s;
-    }
-
-    private static int TryPositiveInt(Dictionary<string, string> map, string key)
-        => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n > 0 ? n : 0;
-
-    // 质量参数按 0–100 校验，越界/非法回退默认值
-    private static int TryQuality(Dictionary<string, string> map, string key, int fallback)
-        => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n >= 0 && n <= 100 ? n : fallback;
-
-    public static void Save(SettingsStore s)
-    {
-        try
-        {
-            var sb = new StringBuilder("[Setting]").AppendLine();
-            sb.AppendLine($"LastModel={s.ModelId}");
-            sb.AppendLine($"LastScaleMode={s.ScaleMode}");
-            sb.AppendLine($"LastScale={s.Scale}");
-            sb.AppendLine($"LastScaleWidth={s.ScaleWidth}");
-            sb.AppendLine($"LastScaleHeight={s.ScaleHeight}");
-            sb.AppendLine($"LastOutputExt={s.OutputExt}");
-            sb.AppendLine($"LastOutputQuality={s.OutputQuality}");
-            sb.AppendLine($"LastDownFilter={s.DownFilter}");
-            sb.AppendLine($"LastAddSuffix={s.AddSuffix}");
-            sb.AppendLine($"LastDeleteInput={(s.DeleteInput ? 1 : 0)}");
-            sb.AppendLine($"LastSeqRename={(s.SequenceRename ? 1 : 0)}");
-            sb.AppendLine($"LastConvertOnly={(s.ConvertOnly ? 1 : 0)}");
-            sb.AppendLine($"LastConvertTargetFormat={s.ConvertTargetFormat}");
-            sb.AppendLine($"LastConvertClearInput={(s.ConvertClearInput ? 1 : 0)}");
-            sb.AppendLine($"LastConvertJpgQuality={s.ConvertJpgQuality}");
-            sb.AppendLine($"LastConvertJpgSubsampling={s.ConvertJpgSubsampling}");
-            sb.AppendLine($"LastConvertPngKeepAlpha={(s.ConvertPngKeepAlpha ? 1 : 0)}");
-            sb.AppendLine($"LastConvertWebpQuality={s.ConvertWebpQuality}");
-            sb.AppendLine($"LastConvertWebpLossless={(s.ConvertWebpLossless ? 1 : 0)}");
-            // 工单 49：降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）
-            sb.AppendLine($"LastDenoise={DenoiseTokenOfLevel(s.Denoise)}");
-            foreach (var kv in s.DenoiseByModel.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-                sb.AppendLine($"{DenoiseModelKeyPrefix}{kv.Key}={DenoiseTokenOfLevel(kv.Value)}");
-            // 工单 25：窗口几何
-            sb.AppendLine($"LastWindowLeft={s.WindowLeft}");
-            sb.AppendLine($"LastWindowTop={s.WindowTop}");
-            sb.AppendLine($"LastWindowWidth={s.WindowWidth}");
-            sb.AppendLine($"LastWindowHeight={s.WindowHeight}");
-            sb.AppendLine($"LastWindowMaximized={s.WindowMaximized}");
-            File.WriteAllText(SettingsPath, sb.ToString(), new UTF8Encoding(false));
-        }
-        catch
-        {
-            // 目录只读等场景：静默放弃持久化（grilling Q1 决议）
-        }
     }
 }
 
