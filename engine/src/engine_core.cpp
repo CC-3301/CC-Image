@@ -1010,6 +1010,201 @@ static OutputFormat output_format_of(const path_t& inpath, bool format_same, con
     return f;
 }
 
+// ---- 产物提交：一张图 + 目标格式 → 落成产物 ----
+// 编码器选择、同目录临时文件写入、删输入时机、改名、失败清理与原地覆盖都只在这里决定：
+// 格式转换模式的 JPG 走 libjpeg-turbo，超分模式的 JPG 走 stb（见 ADR-0003）。
+struct ProductCommitter
+{
+    struct Config
+    {
+        bool convert_only = false;  // 编码器选择：格式转换模式 JPG 走 libjpeg-turbo，超分模式走 stb
+        int quality = -1;           // jpg/webp 质量
+        int jpg_subsampling = 2;    // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
+        bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略质量）
+        bool delete_input = false;  // 改名之前删除输入文件（产物与输入同路径时跳过）
+        bool verbose = false;
+    };
+
+    enum class Outcome
+    {
+        Ok,
+        EncodeFailed, // 编码失败：未触碰文件系统
+        WriteFailed,  // 写临时文件失败：已清掉可能落下的半截临时文件
+        RenameFailed  // 改名失败：完整产物留在临时文件里
+    };
+
+    struct Report
+    {
+        Outcome outcome = Outcome::Ok;
+        const char* error_msg = 0;        // 非 Ok 时交给调用方输出的失败文案
+        path_t outpath;                   // 改名后的最终产物路径（原地覆盖可能改成盘上真实拼写）
+        bool delete_input_failed = false; // 删除输入失败：只计 IO 失败，不中断
+        bool overwrote_input = false;     // 产物路径与输入相同（原地覆盖）
+    };
+
+    Config cfg;
+
+    explicit ProductCommitter(const Config& cfg_) : cfg(cfg_) {}
+
+    static Config config_from(const RunOptions& opt)
+    {
+        Config c;
+        c.convert_only = opt.convert_only;
+        c.quality = opt.quality;
+        c.jpg_subsampling = opt.jpg_subsampling;
+        c.webp_lossless = opt.webp_lossless;
+        c.delete_input = opt.delete_input;
+        c.verbose = opt.verbose;
+        return c;
+    }
+
+    // 提交：编码 → 写同目录临时文件 → 删输入 → 改名 → 失败清理
+    Report commit(const path_t& inpath, const path_t& outpath, const OutputFormat& fmt,
+                  const ncnn::Mat& image) const
+    {
+        Report report;
+        report.outpath = outpath;
+
+        MemBuffer encoded;
+        if (!encode(image, fmt, encoded))
+        {
+            report.outcome = Outcome::EncodeFailed;
+            report.error_msg = "encode image failed";
+            return report;
+        }
+
+        // 写盘顺序固定为「同目录临时文件 → 删源（删除输入文件打开时）→ 改名成目标」：直接截断
+        // 写目标时中断会留下半截图；先写临时文件则目标要么是旧内容、要么是完整的新产物。
+        // 先删源再改名，改名失败时完整产物仍留在临时文件里。临时名固定为「目标名 + .iu-tmp」——
+        // 不是图片扩展名，二次运行不会被当成输入。
+        const path_t tmppath = report.outpath + L".iu-tmp";
+        if (!write_file_wide(tmppath, encoded.data.data(), encoded.data.size()))
+        {
+            // 写盘失败（磁盘满 / 无权限 / 路径不可写）：清掉可能已落下的半截临时文件
+            discard_temp(tmppath);
+            report.outcome = Outcome::WriteFailed;
+            report.error_msg = "cannot write output";
+            return report;
+        }
+
+        // 删除输入文件 —— 在改名之前执行：改名失败时源已删，完整产物仍留在临时文件里（路径写进日志）。
+        // 产物与输入同路径（原地覆盖）时跳过删除，否则删掉的就是马上要被覆盖的那个文件。
+        // 删除失败只计入 IO 失败、不中断：当前文件照常改名落地，源图保持原样。
+        if (cfg.delete_input)
+        {
+            if (path_equal_ci(report.outpath, inpath))
+            {
+                if (cfg.verbose)
+                    log_err("input kept (output overwrites it): %s\n", iu_to_utf8(inpath).c_str());
+            }
+            else
+            {
+                std::error_code ec;
+                std::filesystem::remove(iu_fs_path(inpath), ec);
+                if (ec)
+                {
+                    log_err("cannot delete input: %s\n", iu_to_utf8(inpath).c_str());
+                    report.delete_input_failed = true;
+                }
+                else if (cfg.verbose)
+                {
+                    log_err("deleted input: %s\n", iu_to_utf8(inpath).c_str());
+                }
+            }
+        }
+
+        // 改名成目标：同一目录内 rename，不跨盘搬运。失败时目标保持原样，临时文件保留（内容是完整
+        // 产物，路径写进日志供手工恢复），该文件按 IO 失败计。
+        // 目标已存在时改到它在盘上的真实名字上：否则原地覆盖会把源文件目录项的拼写改成本次 outpath
+        // 的拼写（A.PNG + 同格式 → A.png），用户看到的名字被改而内容无误。
+        {
+            std::error_code rec;
+            const path_t realname = case_variant_entry_name(report.outpath);
+            if (!realname.empty())
+                report.outpath = iu_fs_path_w(iu_fs_path(report.outpath).parent_path() / iu_fs_path(realname));
+            std::filesystem::rename(iu_fs_path(tmppath), iu_fs_path(report.outpath), rec);
+            if (rec)
+            {
+                log_err("temp file kept: %s\n", iu_to_utf8(tmppath).c_str());
+                report.outcome = Outcome::RenameFailed;
+                report.error_msg = "cannot write output";
+                return report;
+            }
+        }
+
+        report.overwrote_input = path_equal_ci(report.outpath, inpath);
+        // 逐文件成功行输出到 stdout（GUI 解析 " done" 后缀显示 ✔；UTF-8）
+        log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+        return report;
+    }
+
+    // 编码器选择：格式转换模式走转换编码，超分模式走超分编码
+    bool encode(const ncnn::Mat& image, const OutputFormat& fmt, MemBuffer& out) const
+    {
+        if (cfg.convert_only)
+            return encode_convert(image, fmt, out);
+        return encode_superres(image, fmt, out);
+    }
+
+    // 转换模式编码：JPG 走 libjpeg-turbo（质量/二次采样），PNG 压缩级别固定 6，WebP 支持无损
+    bool encode_convert(const ncnn::Mat& image, const OutputFormat& fmt, MemBuffer& out) const
+    {
+        if (fmt.enc == PATHSTR("jpg"))
+        {
+            unsigned char* jbuf = 0;
+            unsigned long jlen = 0;
+            const bool ok = jpeg_encode_rgb((const unsigned char*)image.data, image.w, image.h,
+                                            cfg.quality, cfg.jpg_subsampling, &jbuf, &jlen);
+            if (ok)
+            {
+                out.data.assign(jbuf, jbuf + jlen);
+                free(jbuf);
+            }
+            return ok;
+        }
+        if (fmt.enc == PATHSTR("png"))
+        {
+            const int prev_level = stbi_write_png_compression_level;
+            stbi_write_png_compression_level = 6;
+            const bool ok = stbi_write_png_to_func(stb_write_callback, &out, image.w, image.h,
+                                                   image.elempack, image.data,
+                                                   image.w * image.elempack) != 0;
+            stbi_write_png_compression_level = prev_level;
+            return ok;
+        }
+        // webp：质量或无损（无损开时忽略质量）
+        return webp_encode((const unsigned char*)image.data, image.w, image.h,
+                           image.elempack, (float)cfg.quality, cfg.webp_lossless, out.data);
+    }
+
+    // 超分模式编码：JPG/PNG 走 stb_image_write，WebP 走 libwebp（质量参数作用于 jpg/webp）
+    bool encode_superres(const ncnn::Mat& image, const OutputFormat& fmt, MemBuffer& out) const
+    {
+        if (fmt.enc == PATHSTR("jpg"))
+        {
+            return stbi_write_jpg_to_func(stb_write_callback, &out, image.w, image.h,
+                                          image.elempack, image.data, cfg.quality) != 0;
+        }
+        if (fmt.enc == PATHSTR("png"))
+        {
+            return stbi_write_png_to_func(stb_write_callback, &out, image.w, image.h,
+                                          image.elempack, image.data,
+                                          image.w * image.elempack) != 0;
+        }
+        return webp_encode((const unsigned char*)image.data, image.w, image.h,
+                           image.elempack, (float)cfg.quality, false, out.data);
+    }
+
+    // 失败清理：只删写盘失败可能留下的半截临时文件。
+    // 编码是纯内存操作、没写过 tmp，编码失败时不动它（那里可能是上次崩掉留下的完整产物）；
+    // 成功时 rename 已把 tmp 带走；改名失败不清 —— 那时临时文件是完整产物。
+    static void discard_temp(const path_t& tmppath)
+    {
+        std::error_code rec;
+        std::filesystem::remove(iu_fs_path(tmppath), rec);
+    }
+};
+
 // 直通缩放判定：目标尺寸模式下指定维度小于原图 → 跳过模型、等比缩放直达
 static bool is_direct_resize(bool target_mode, bool target_is_width, int target_value, int w, int h)
 {
@@ -1108,9 +1303,9 @@ static ProductCollision check_product_collision(
     return ProductCollision::None;
 }
 
-// ---- 文件流水线：解码 → 变换 → 编码 → 提交 ----
+// ---- 文件流水线：解码 → 变换 → 提交 ----
 // decode_file 解码；transform_file 变换（格式转换模式退化为恒等变换）；
-// encode_file 编码（纯内存）；commit_file 提交（取消检查点 → 编码 → 临时文件 → 删源 → 改名 → 失败清理）。
+// commit_file 调用 ProductCommitter 提交产物（取消检查点 → 编码 → 临时文件 → 删源 → 改名 → 失败清理）。
 
 // 解码阶段产物：像素缓冲由调用方释放（malloc 分配）
 struct DecodedImage
@@ -1163,6 +1358,7 @@ struct FilePipeline
     const std::vector<int>& probed_levels;
     const NamingSegments& naming;
     const RunOptions& opt;
+    ProductCommitter committer;
 
     int total = 0;
     int done = 0;
@@ -1191,7 +1387,8 @@ struct FilePipeline
                  const RunOptions& opt_)
         : engine(engine_), models_dir(models_dir_), mi(mi_), input_files(input_files_),
           output_files(output_files_), single_file(single_file_), denoise_per_file(denoise_per_file_),
-          denoise_level(denoise_level_), probed_levels(probed_levels_), naming(naming_), opt(opt_)
+          denoise_level(denoise_level_), probed_levels(probed_levels_), naming(naming_), opt(opt_),
+          committer(ProductCommitter::config_from(opt_))
     {
         total = (int)input_files.size();
         for (size_t k = 0; k < input_files.size(); k++)
@@ -1680,73 +1877,7 @@ struct FilePipeline
         return StageResult::Ok;
     }
 
-    // 阶段 3：编码 —— 把输出图编码成目标格式字节（纯内存，不触碰文件系统）
-    bool encode_file(const FileWork& w, MemBuffer& out) const
-    {
-        if (opt.convert_only)
-            return encode_convert(w, out);
-        return encode_superres(w, out);
-    }
-
-    // 转换模式编码：JPG 走 libjpeg-turbo（质量/二次采样），PNG 压缩级别固定 6，WebP 支持无损
-    bool encode_convert(const FileWork& w, MemBuffer& out) const
-    {
-        if (w.fmt.enc == PATHSTR("jpg"))
-        {
-            unsigned char* jbuf = 0;
-            unsigned long jlen = 0;
-            const bool ok = jpeg_encode_rgb((const unsigned char*)w.outimage.data, w.outimage.w, w.outimage.h,
-                                            opt.quality, opt.jpg_subsampling, &jbuf, &jlen);
-            if (ok)
-            {
-                out.data.assign(jbuf, jbuf + jlen);
-                free(jbuf);
-            }
-            return ok;
-        }
-        if (w.fmt.enc == PATHSTR("png"))
-        {
-            const int prev_level = stbi_write_png_compression_level;
-            stbi_write_png_compression_level = 6;
-            const bool ok = stbi_write_png_to_func(stb_write_callback, &out, w.outimage.w, w.outimage.h,
-                                                   w.outimage.elempack, w.outimage.data,
-                                                   w.outimage.w * w.outimage.elempack) != 0;
-            stbi_write_png_compression_level = prev_level;
-            return ok;
-        }
-        // webp：质量或无损（无损开时忽略质量）
-        return webp_encode((const unsigned char*)w.outimage.data, w.outimage.w, w.outimage.h,
-                           w.outimage.elempack, (float)opt.quality, opt.webp_lossless, out.data);
-    }
-
-    // 超分模式编码：JPG/PNG 走 stb_image_write，WebP 走 libwebp（质量参数作用于 jpg/webp）
-    bool encode_superres(const FileWork& w, MemBuffer& out) const
-    {
-        if (w.fmt.enc == PATHSTR("jpg"))
-        {
-            return stbi_write_jpg_to_func(stb_write_callback, &out, w.outimage.w, w.outimage.h,
-                                          w.outimage.elempack, w.outimage.data, opt.quality) != 0;
-        }
-        if (w.fmt.enc == PATHSTR("png"))
-        {
-            return stbi_write_png_to_func(stb_write_callback, &out, w.outimage.w, w.outimage.h,
-                                          w.outimage.elempack, w.outimage.data,
-                                          w.outimage.w * w.outimage.elempack) != 0;
-        }
-        return webp_encode((const unsigned char*)w.outimage.data, w.outimage.w, w.outimage.h,
-                           w.outimage.elempack, (float)opt.quality, false, out.data);
-    }
-
-    // 提交阶段内的失败清理：只删写盘失败可能留下的半截临时文件。
-    // 编码是纯内存操作、没写过 tmp，编码失败时不动它（那里可能是上次崩掉留下的完整产物）；
-    // 成功时 rename 已把 tmp 带走；改名失败不清 —— 那时临时文件是完整产物。
-    static void discard_temp(const path_t& tmppath)
-    {
-        std::error_code rec;
-        std::filesystem::remove(iu_fs_path(tmppath), rec);
-    }
-
-    // 阶段 4：提交 —— 取消检查点 → 编码（阶段 3）→ 写临时文件 → 删源 → 改名 → 失败清理
+    // 阶段 3：提交 —— 取消检查点 → 产物提交模块（编码器选择、临时文件、删源、改名、失败清理）
     StageResult commit_file(FileWork& w)
     {
         // 检查点：编码写盘前（直通缩放、alpha 合并等不经过推理的路径也在此兜住）
@@ -1757,77 +1888,20 @@ struct FilePipeline
             return StageResult::Cancelled;
         }
 
-        MemBuffer encoded;
-        const bool encode_ok = encode_file(w, encoded);
         // 转换模式的解码缓冲由编码阶段持有；超分模式已在变换阶段释放
+        const ProductCommitter::Report report = committer.commit(*w.inpath, w.outpath, w.fmt, w.outimage);
         free(w.decoded.pixels);
         w.decoded.pixels = 0;
-        if (!encode_ok)
+        w.outpath = report.outpath;
+
+        if (report.outcome != ProductCommitter::Outcome::Ok)
         {
-            fail(false, "encode image failed", w.outpath);
+            fail(false, report.error_msg, w.outpath);
             return StageResult::Failed;
         }
-
-        // 写盘顺序固定为「同目录临时文件 → 删源（删除输入文件打开时）→ 改名成目标」：直接截断
-        // 写目标时中断会留下半截图；先写临时文件则目标要么是旧内容、要么是完整的新产物。
-        // 先删源再改名，改名失败时完整产物仍留在临时文件里。临时名固定为「目标名 + .iu-tmp」——
-        // 不是图片扩展名，二次运行不会被当成输入。
-        const path_t tmppath = w.outpath + L".iu-tmp";
-        if (!write_file_wide(tmppath, encoded.data.data(), encoded.data.size()))
-        {
-            // 写盘失败（磁盘满 / 无权限 / 路径不可写）：清掉可能已落下的半截临时文件
-            discard_temp(tmppath);
-            fail(false, "cannot write output", w.outpath);
-            return StageResult::Failed;
-        }
-
-        // 删除输入文件 —— 在改名之前执行：改名失败时源已删，完整产物仍留在临时文件里（路径写进日志）。
-        // 产物与输入同路径（原地覆盖）时跳过删除，否则删掉的就是马上要被覆盖的那个文件。
-        // 删除失败只计入 IO 失败、不中断：当前文件照常改名落地，源图保持原样。
-        if (opt.delete_input)
-        {
-            if (path_equal_ci(w.outpath, *w.inpath))
-            {
-                if (opt.verbose)
-                    log_err("input kept (output overwrites it): %s\n", iu_to_utf8(*w.inpath).c_str());
-            }
-            else
-            {
-                std::error_code ec;
-                std::filesystem::remove(iu_fs_path(*w.inpath), ec);
-                if (ec)
-                {
-                    log_err("cannot delete input: %s\n", iu_to_utf8(*w.inpath).c_str());
-                    io_failures++;
-                }
-                else if (opt.verbose)
-                {
-                    log_err("deleted input: %s\n", iu_to_utf8(*w.inpath).c_str());
-                }
-            }
-        }
-
-        // 改名成目标：同一目录内 rename，不跨盘搬运。失败时目标保持原样，临时文件保留（内容是完整
-        // 产物，路径写进日志供手工恢复），该文件按 IO 失败计。
-        // 目标已存在时改到它在盘上的真实名字上：否则原地覆盖会把源文件目录项的拼写改成本次 outpath
-        // 的拼写（A.PNG + 同格式 → A.png），用户看到的名字被改而内容无误。
-        {
-            std::error_code rec;
-            const path_t realname = case_variant_entry_name(w.outpath);
-            if (!realname.empty())
-                w.outpath = iu_fs_path_w(iu_fs_path(w.outpath).parent_path() / iu_fs_path(realname));
-            std::filesystem::rename(iu_fs_path(tmppath), iu_fs_path(w.outpath), rec);
-            if (rec)
-            {
-                log_err("temp file kept: %s\n", iu_to_utf8(tmppath).c_str());
-                fail(false, "cannot write output", w.outpath);
-                return StageResult::Failed;
-            }
-        }
-
-        // 逐文件成功行输出到 stdout（GUI 解析 " done" 后缀显示 ✔；UTF-8）
-        log_out("%s -> %s done\n", iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(w.outpath).c_str());
-        if (single_file && opt.suffix == SUFFIX_FOLDER && path_equal_ci(w.outpath, *w.inpath))
+        if (report.delete_input_failed)
+            io_failures++;
+        if (report.overwrote_input && single_file && opt.suffix == SUFFIX_FOLDER)
             overwrote_input = *w.inpath;
 
         advance_progress();
