@@ -17,6 +17,7 @@ Status: ready-for-agent
 | `docs/spec/format-conversion.md` | 格式转换：只转换不超分模式、设置窗口、目标格式与编码参数、产物命名、清空输入文件、libjpeg-turbo | 8–25 |
 | `docs/spec/drag-drop.md` | 全局拖拽输入：窗口任意位置拖入、非文件内容不拦截 | 26–27 |
 | 本文件 | 全局约定、Problem Statement、Solution、Testing Decisions、Out of Scope、Further Notes | — |
+| `docs/spec/image-upscale.md` | 既有应用功能规格（取消/格式转换/全局拖拽之外的需求；故事编号与本文件 1–27 独立） | — |
 
 ## Problem Statement
 
