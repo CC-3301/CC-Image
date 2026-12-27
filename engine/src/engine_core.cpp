@@ -329,7 +329,16 @@ struct IEngine
 {
     virtual int load_files(const std::wstring& parampath, const std::wstring& binpath) = 0;
     virtual int process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const = 0;
-    virtual void configure(int scale, int denoise_level, int tilesize, int prepadding) = 0;
+    virtual iu::BackendConfig& config() = 0;
+    // 配置字段收拢到骨架的 BackendConfig，各后端不再各自转发
+    void configure(int scale, int denoise_level, int tilesize, int prepadding)
+    {
+        iu::BackendConfig& c = config();
+        c.noise = denoise_level;
+        c.scale = scale;
+        c.tilesize = tilesize;
+        c.prepadding = prepadding;
+    }
     virtual ~IEngine() = default;
 };
 
@@ -339,40 +348,23 @@ struct Waifu2xEngine : IEngine
     Waifu2xEngine(int gpuid, int num_threads) : impl(gpuid, false, num_threads) {}
     int load_files(const std::wstring& p, const std::wstring& b) override { return impl.load(p, b); }
     int process(const ncnn::Mat& in, ncnn::Mat& out) const override { return impl.process(in, out); }
-    void configure(int scale, int denoise_level, int tilesize, int prepadding) override
-    {
-        impl.noise = denoise_level;
-        impl.scale = scale;
-        impl.tilesize = tilesize;
-        impl.prepadding = prepadding;
-    }
+    iu::BackendConfig& config() override { return impl.cfg; }
 };
 
 struct CuganEngine : IEngine
 {
     RealCUGAN impl;
-    CuganEngine(int gpuid, int num_threads, bool pro) : impl(gpuid, false, num_threads) { impl.pro = pro; }
+    CuganEngine(int gpuid, int num_threads, bool pro) : impl(gpuid, false, num_threads)
+    {
+        impl.cfg.pro = pro;
+        // 同步档位固定 2（rough sync）：档位 3（very rough）的缓存网格与 stage2 不一致
+        // （very_rough 按 32px 网格写键、stage2 按 tilesize 读键，且尾部图块无人写入），
+        // 启用后会静默出坏图。勿改回 3。
+        impl.cfg.syncgap = 2;
+    }
     int load_files(const std::wstring& p, const std::wstring& b) override { return impl.load(p, b); }
     int process(const ncnn::Mat& in, ncnn::Mat& out) const override { return impl.process(in, out); }
-    void configure(int scale, int denoise_level, int tilesize, int prepadding) override
-    {
-        impl.noise = denoise_level;
-        impl.scale = scale;
-        impl.tilesize = tilesize;
-        impl.prepadding = prepadding;
-        // 同步档位固定 2（rough sync，工单 38）：上游默认档位 3（very rough）用固定的 32px
-        // 小图块平均 SE 描述子，会把 realcugan-pro / no-denoise 权重推出分布（整幅彩色噪声），
-        // 也会给 realcugan-se / no-denoise 留下线条边缘的黄边彩噪；档位 3 还只覆盖 3 的倍数
-        // 个图块，尾部图块无人写入。档位 2 用与 tilesize 同尺寸的图块正确同步描述子，耗时 +5%。
-        // 2026-09-18 复测确认 1/2 是“纹理 vs 色度噪点”的取舍：1=accurate 纹理贴近原图
-        // （网点窗高频 48.3，原图 47.1）但色度噪点 5.02%；2=rough 色度噪点 0.44% 但纹理偏平（35.9）。
-        // 官方 ncnn 二进制同样如此（-c 1 彩噪 4.35% / -c 2 0.80%，pro 偏暖 +2.97 / +0.63），
-        // 属上游 SE 同步近似所致，暂不追。
-        // 不可达代码警示（2026-09-19 审查）：档位 3（very rough）的缓存网格与 stage2 不一致
-        // （very_rough 按 32px 网格写键、stage2 按 tilesize 读键，且尾部图块无人写入），
-        // realcugan.cpp 里 syncgap==3 的分支启用后会静默出坏图。此处固定 2 即令其不可达，勿改回 3。
-        impl.syncgap = 2;
-    }
+    iu::BackendConfig& config() override { return impl.cfg; }
 };
 
 struct RealesrganEngine : IEngine
@@ -381,14 +373,8 @@ struct RealesrganEngine : IEngine
     RealesrganEngine(int gpuid, int num_threads) : impl(gpuid, num_threads, false) {}
     int load_files(const std::wstring& p, const std::wstring& b) override { return impl.load(p, b); }
     int process(const ncnn::Mat& in, ncnn::Mat& out) const override { return impl.process(in, out); }
-    void configure(int scale, int denoise_level, int tilesize, int prepadding) override
-    {
-        impl.scale = scale;
-        impl.tilesize = tilesize;
-        impl.prepadding = prepadding;
-    }
+    iu::BackendConfig& config() override { return impl.cfg; }
 };
-
 // stb 写文件回调：聚合到内存缓冲
 struct MemBuffer
 {

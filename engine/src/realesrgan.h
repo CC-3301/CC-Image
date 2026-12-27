@@ -9,6 +9,7 @@
 #include "net.h"
 #include "gpu.h"
 #include "layer.h"
+#include "model_skeleton.h"
 
 class RealESRGAN
 {
@@ -24,10 +25,8 @@ public:
     int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const;
 
 public:
-    // realesrgan parameters
-    int scale;
-    int tilesize;
-    int prepadding;
+    // 共用配置（scale / tilesize / prepadding）
+    iu::BackendConfig cfg;
 
 private:
     ncnn::Net net;

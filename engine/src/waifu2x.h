@@ -9,6 +9,7 @@
 #include "net.h"
 #include "gpu.h"
 #include "layer.h"
+#include "model_skeleton.h"
 
 class Waifu2x
 {
@@ -23,11 +24,8 @@ public:
     int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const;
 
 public:
-    // waifu2x parameters
-    int noise;
-    int scale;
-    int tilesize;
-    int prepadding;
+    // 共用配置（noise / scale / tilesize / prepadding）
+    iu::BackendConfig cfg;
 
 private:
     ncnn::VulkanDevice* vkdev;
