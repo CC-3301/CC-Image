@@ -29,4 +29,9 @@ IU_API void iu_request_cancel(void);
 // 返回退出码：0 / 1 / 2 / 3 / 4（含义见文件头）。
 IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user);
 
+// 只读模型查询面：成功返回 0，每个模型经 out_cb 输出一行 UTF-8 JSON（含结尾 '\n'）；
+// 清单不可读或为空返回 1。models_dir 为空时按缺省顺序定位（引擎目录/models > 引擎上级/models > CWD/models）。
+// 非线程安全：与 iu_run 串行调用。
+IU_API int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user);
+
 #endif // IU_ENGINE_API_H

@@ -133,7 +133,7 @@ enum ExitCode
     EXIT_CANCELLED = 4
 };
 
-// ---- 模型清单（与 GUI 共享格式） ----
+// ---- 模型清单（引擎唯一解析点；GUI 经 iu_list_models 只读查询） ----
 struct ModelInfo
 {
     std::string id;
@@ -227,6 +227,101 @@ static bool parse_manifest(const path_t& path, std::vector<ModelInfo>& out)
     fclose(fp);
     flush();
     return true;
+}
+
+// 定位并解析模型清单：显式 models_dir 优先；否则 exe 目录/models > exe 上级/models > CWD/models
+static bool load_models(path_t explicit_dir, bool given, std::vector<ModelInfo>& models, path_t& models_dir)
+{
+    models_dir = explicit_dir;
+    if (!given)
+    {
+        const path_t exe_dir = get_executable_directory();
+        for (const path_t& cand : { exe_dir + PATHSTR("models"),
+                                    exe_dir + PATHSTR("../models"),
+                                    path_t(PATHSTR("models")) })
+        {
+            std::error_code ec;
+            if (std::filesystem::exists(std::filesystem::u8path(iu_utf8_encode(cand + PATHSTR("/manifest.conf"))), ec))
+            {
+                models_dir = cand;
+                break;
+            }
+        }
+    }
+    return parse_manifest(models_dir + PATHSTR("/manifest.conf"), models) && !models.empty();
+}
+
+static std::string json_escape(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s)
+    {
+        switch (c)
+        {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20)
+            {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\u%04x", c);
+                out += buf;
+            }
+            else
+                out.push_back((char)c);
+            break;
+        }
+    }
+    return out;
+}
+
+// 一个模型一行 JSON（含结尾 '\n'），字段与 ModelInfo 对应；键名与 GUI 的 ModelEntry 字段同名
+static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
+{
+    if (!cb)
+        return;
+    std::string s = "{\"id\":\"";
+    s += json_escape(mi.id);
+    s += "\",\"display\":\""; s += json_escape(mi.display);
+    s += "\",\"group\":\""; s += json_escape(mi.group);
+    s += "\",\"arch\":\""; s += json_escape(mi.arch);
+    s += "\",\"dir\":\""; s += json_escape(mi.dir);
+    s += "\",\"scales\":[";
+    for (size_t i = 0; i < mi.scales.size(); ++i)
+    {
+        if (i)
+            s += ",";
+        s += std::to_string(mi.scales[i]);
+    }
+    s += "],\"prepad\":{";
+    bool first = true;
+    for (const auto& kv : mi.prepad)
+    {
+        if (!first)
+            s += ",";
+        first = false;
+        s += "\"" + std::to_string(kv.first) + "\":" + std::to_string(kv.second);
+    }
+    s += "},\"inBlob\":\""; s += json_escape(mi.in_blob);
+    s += "\",\"outBlob\":\""; s += json_escape(mi.out_blob);
+    s += "\",\"tileauto\":\""; s += json_escape(mi.tileauto);
+    s += "\",\"denoise\":{";
+    first = true;
+    for (const auto& kv : mi.denoise)
+    {
+        if (!first)
+            s += ",";
+        first = false;
+        s += "\"" + std::to_string(kv.first) + "\":\"" + json_escape(kv.second) + "\"";
+    }
+    s += "},\"pro\":";
+    s += mi.pro ? "true" : "false";
+    s += "}\n";
+    cb(s.c_str(), user);
 }
 
 // ---- 引擎多态包装：尺寸模式需要按文件倍数重载模型 ----
@@ -2051,26 +2146,8 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     if (!convert_only)
     {
     // ---- 模型清单 ----
-    // 工单 16 / lessons §1.4：models 定位顺序 —— 显式 --models-dir > 引擎目录/models >
-    // 引擎上级/models > CWD/models。exe 优先：CWD 里若有过期清单，不得压过引擎自带的清单；
-    // dist 布局 models 在引擎同级，GUI 以引擎目录为工作目录启动，开发布局两者解析到同一个仓库 models/
-    if (!models_dir_given)
-    {
-        // 候选目录由 exe 自身位置推出（不信任 CWD），与启动方式无关
-        const path_t exe_dir = get_executable_directory();
-        for (const path_t& cand : { exe_dir + PATHSTR("models"),
-                                    exe_dir + PATHSTR("../models"),
-                                    path_t(PATHSTR("models")) })
-        {
-            std::error_code ec;
-            if (std::filesystem::exists(std::filesystem::u8path(iu_utf8_encode(cand + PATHSTR("/manifest.conf"))), ec))
-            {
-                models_dir = cand;
-                break;
-            }
-        }
-    }
-    if (!parse_manifest(models_dir + PATHSTR("/manifest.conf"), models) || models.empty())
+    // 定位顺序：显式 --models-dir > 引擎目录/models > 引擎上级/models > CWD/models
+    if (!load_models(models_dir, models_dir_given, models, models_dir))
     {
         log_err("cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
         return EXIT_PARAM;
@@ -2524,5 +2601,26 @@ IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_li
     {
         log_err("internal error: unknown exception\n");
         return EXIT_INFER;
+    }
+}
+
+// 只读模型查询面：成功返回 0，每个模型一行 UTF-8 JSON 交 out_cb；清单不可读或为空返回 1。
+// 异常不得逃出 DLL 边界。
+IU_API int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user)
+{
+    try
+    {
+        path_t resolved;
+        std::vector<ModelInfo> models;
+        const bool given = models_dir && models_dir[0] != L'\0';
+        if (!load_models(given ? path_t(models_dir) : path_t(), given, models, resolved))
+            return EXIT_PARAM;
+        for (const ModelInfo& mi : models)
+            emit_model_json(mi, out_cb, user);
+        return EXIT_OK;
+    }
+    catch (...)
+    {
+        return EXIT_PARAM;
     }
 }

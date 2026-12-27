@@ -3,6 +3,7 @@ using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
@@ -176,7 +177,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _models = EngineClient.ParseManifest(Path.Combine(_modelsDir, "manifest.conf"));
+        _models = EngineClient.ListModels(_modelsDir);
         if (_models.Count == 0)
         {
             Log("错误：models/manifest.conf 解析失败或为空");
@@ -1045,60 +1046,37 @@ internal static class EngineApi
 
     [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
     public static extern void iu_request_cancel();
+
+    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int iu_list_models([MarshalAs(UnmanagedType.LPWStr)] string modelsDir, LineCb outCb, IntPtr user);
 }
 
 public static class EngineClient
 {
-    public static List<ModelEntry> ParseManifest(string path)
+    // 模型清单由引擎解析：只读查询面返回每个模型一行 JSON，GUI 只做反序列化
+    public static List<ModelEntry> ListModels(string modelsDir)
     {
-        var list = new List<ModelEntry>();
-        if (!File.Exists(path)) return list;
-
-        ModelEntry cur = null;
-        foreach (var raw in File.ReadLines(path))
+        var lines = new List<string>();
+        var outCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
         {
-            var line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith("#")) continue;
-            var sp = line.IndexOf(' ');
-            if (sp <= 0) continue;
-            var key = line[..sp];
-            var val = line[(sp + 1)..].Trim();
+            var s = CleanLine(p);
+            if (s.Length > 0) lines.Add(s);
+        });
 
-            switch (key)
-            {
-                case "model":
-                    cur = new ModelEntry { Id = val };
-                    list.Add(cur);
-                    break;
-                case "display" when cur != null: cur.Display = val; break;
-                case "group" when cur != null: cur.Group = val; break;
-                case "arch" when cur != null: cur.Arch = val; break;
-                case "dir" when cur != null: cur.Dir = val; break;
-                case "in" when cur != null: cur.InBlob = val; break;
-                case "out" when cur != null: cur.OutBlob = val; break;
-                case "tileauto" when cur != null: cur.TileAuto = val; break;
-                case "scale" when cur != null:
-                    if (int.TryParse(val, out var s)) cur.Scales.Add(s);
-                    break;
-                case "prepad" when cur != null:
-                {
-                    var sp2 = val.IndexOf(' ');
-                    if (sp2 <= 0) break;
-                    var sc = int.Parse(val[..sp2]);
-                    var pp = int.Parse(val[(sp2 + 1)..]);
-                    cur.Prepad[sc] = pp;
-                    break;
-                }
-                case "denoise" when cur != null:
-                {
-                    var sp2 = val.IndexOf(' ');
-                    if (sp2 <= 0) break;
-                    // 工单 49：token → 档位走 SettingsStore 的档位表（与界面/setting.ini 共用一份）
-                    var lvl = SettingsStore.DenoiseLevelOfToken(val[..sp2]);
-                    if (lvl >= 0) cur.Denoise[lvl] = val[(sp2 + 1)..];
-                    break;
-                }
-            }
+        try
+        {
+            if (EngineApi.iu_list_models(modelsDir, outCb, IntPtr.Zero) != 0)
+                return new List<ModelEntry>();
+        }
+        catch (DllNotFoundException) { return new List<ModelEntry>(); }
+        catch (EntryPointNotFoundException) { return new List<ModelEntry>(); }
+
+        var opts = new JsonSerializerOptions { IncludeFields = true, PropertyNameCaseInsensitive = true };
+        var list = new List<ModelEntry>();
+        foreach (var line in lines)
+        {
+            var m = JsonSerializer.Deserialize<ModelEntry>(line, opts);
+            if (m != null) list.Add(m);
         }
         return list;
     }
