@@ -7,7 +7,7 @@ namespace ImageUpscaleGui;
 public class FormatConvertSettings
 {
     public string TargetFormat = "jpg"; // jpg | png | webp
-    public bool ClearInput = false;     // 转换完成后清空输入框（不删源文件）
+    public bool ClearInput = false;     // 转换完成后清空输入文件（不删源文件）
     public int JpgQuality = 90;         // 0–100
     public string JpgSubsampling = "420"; // 420 | 422 | 444
     public bool PngKeepAlpha = true;    // 关 = 铺白底

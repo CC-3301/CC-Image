@@ -564,13 +564,13 @@ public partial class MainWindow : Window
             _ => $"失败：引擎异常崩溃（退出码 {exitCode}）"
         };
         Log($"引擎退出码 {exitCode} —— {summary}");
-        // 清空输入文件：仅转换模式生效，任务结束（成功/部分失败/取消）后清空输入框，不删源文件
+        // 清空输入文件：仅转换模式生效，任务结束（成功/部分失败/取消）后清空输入，不删源文件
         if (convertOnly && _convertSettings.ClearInput)
             InputBox.Text = "";
-        // 工单 26：任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation）；汇总在日志区
+        // 工单 26：任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation；取消不提示）；汇总在日志区
         if (exitCode == 0)
             SystemSounds.Asterisk.Play();
-        else
+        else if (exitCode != 4)
             SystemSounds.Exclamation.Play();
     }
 

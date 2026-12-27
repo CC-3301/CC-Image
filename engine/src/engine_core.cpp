@@ -353,6 +353,22 @@ static unsigned char* gray_to_rgb(unsigned char* pixeldata, int w, int h, int c)
     return rgb;
 }
 
+// 灰度 + alpha → RGBA（保留透明通道）
+static unsigned char* gray_to_rgba(unsigned char* pixeldata, int w, int h)
+{
+    unsigned char* rgba = (unsigned char*)malloc((size_t)w * h * 4);
+    if (!rgba)
+        return NULL;
+    for (int p = 0; p < w * h; p++)
+    {
+        const unsigned char* px = pixeldata + (size_t)p * 2;
+        unsigned char* out = rgba + (size_t)p * 4;
+        out[0] = out[1] = out[2] = px[0];
+        out[3] = px[1];
+    }
+    return rgba;
+}
+
 
 // 伪影启发式估计（工单 06）：JPEG 块效应差分 → 规范降噪档位（0=无 1=低 2=中 3=高）
 // 仅看亮度近似（R 通道）以保持确定性；降采样限速
@@ -1071,9 +1087,9 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
         // 转换模式不做推理/缩放：只按目标编码器决定透明通道是保留还是铺白底
         if (opt.convert_only)
         {
-            const bool flatten = (c == 4) &&
-                (file_fmt.enc == PATHSTR("jpg") || (file_fmt.enc == PATHSTR("png") && !opt.png_keep_alpha));
-            if (flatten)
+            const bool target_keeps_alpha =
+                (file_fmt.enc == PATHSTR("png") && opt.png_keep_alpha) || file_fmt.enc == PATHSTR("webp");
+            if (c == 4 && !target_keeps_alpha)
             {
                 unsigned char* rgb = flatten_alpha_to_white(pixeldata, w, h);
                 if (!rgb)
@@ -1086,6 +1102,19 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
                 pixeldata = rgb;
                 c = 3;
             }
+            else if (c == 2 && target_keeps_alpha)
+            {
+                unsigned char* rgba = gray_to_rgba(pixeldata, w, h);
+                if (!rgba)
+                {
+                    free(pixeldata);
+                    fail(false, "out of memory", inpath);
+                    continue;
+                }
+                free(pixeldata);
+                pixeldata = rgba;
+                c = 4;
+            }
             else if (c == 1 || c == 2)
             {
                 unsigned char* rgb = gray_to_rgb(pixeldata, w, h, c);
@@ -1095,6 +1124,7 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
                     fail(false, "out of memory", inpath);
                     continue;
                 }
+                free(pixeldata);
                 pixeldata = rgb;
                 c = 3;
             }

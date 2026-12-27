@@ -121,7 +121,7 @@ int webp_save_lossless(const wchar_t* filepath, int w, int h, int c, const unsig
     }
     else
     {
-        // unsupported channel type
+        // 不支持的通道数
     }
 
     if (length == 0)

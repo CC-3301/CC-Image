@@ -148,6 +148,41 @@ def test_convert_png_keeps_alpha_by_default_and_flattens_when_off(workdir):
 
 
 @needs_engine
+def test_convert_la_gray_alpha_preserved_or_flattened_by_target(workdir):
+    """灰度+透明输入：PNG 保留/铺白、WebP 保留、JPG 铺白"""
+    inp = workdir / "L.png"
+    img = Image.new("LA", (32, 24))
+    px = img.load()
+    for y in range(24):
+        for x in range(32):
+            px[x, y] = (120, 255) if x < 16 else (120, 0)
+    img.save(inp)
+
+    p = run_engine(["-i", inp, "--convert-only", "-f", "png"])
+    assert p.returncode == 0, p.stderr
+    kept = Image.open(workdir / "L-conv.png")
+    assert kept.mode == "RGBA"
+    assert kept.getpixel((2, 2))[3] == 255 and kept.getpixel((30, 2))[3] == 0
+
+    p = run_engine(["-i", inp, "--convert-only", "-f", "png", "--png-alpha", "white"])
+    assert p.returncode == 0, p.stderr
+    flat = Image.open(workdir / "L-conv.png")
+    assert flat.mode == "RGB"
+    assert all(v >= 250 for v in flat.getpixel((30, 2)))
+
+    p = run_engine(["-i", inp, "--convert-only", "-f", "webp"])
+    assert p.returncode == 0, p.stderr
+    webp = Image.open(workdir / "L-conv.webp")
+    assert webp.mode == "RGBA"
+    assert webp.getpixel((2, 2))[3] == 255 and webp.getpixel((30, 2))[3] == 0
+
+    p = run_engine(["-i", inp, "--convert-only", "-f", "jpg"])
+    assert p.returncode == 0, p.stderr
+    jpg = Image.open(workdir / "L-conv.jpg")
+    assert all(v >= 245 for v in jpg.getpixel((30, 2)))
+
+
+@needs_engine
 def test_convert_webp_keeps_alpha_and_supports_lossless_and_quality(workdir):
     """WebP 保留输入透明通道；无损可逐像素还原；质量参数影响体积"""
     rgba_in = workdir / "A.png"
