@@ -485,6 +485,7 @@ public partial class MainWindow : Window
         Log($"开始：{Path.GetFileName(input)}（{m.Display}）");
 
         StartButton.IsEnabled = false;
+        CancelButton.IsEnabled = true;
         Progress.Value = 0;
         ProgressText.Text = "";
         LogBox.Clear();
@@ -555,7 +556,12 @@ public partial class MainWindow : Window
             }));
 
         StartButton.IsEnabled = true;
+        CancelButton.IsEnabled = false;
         _etaStopwatch.Stop();
+
+        // 退出码 4 = 已取消：进度文字显示「已取消」，已完成进度值保持显示
+        if (exitCode == 4)
+            ProgressText.Text = "已取消";
 
         // 工单 15：异常退出码（如 0xC0000005）翻译为崩溃提示
         var summary = exitCode switch
@@ -564,6 +570,7 @@ public partial class MainWindow : Window
             1 => "失败：参数错误",
             2 => "失败：模型或推理错误",
             3 => "失败：文件读取/写入错误",
+            4 => "已取消",
             _ => $"失败：引擎异常崩溃（退出码 {exitCode}）"
         };
         Log($"引擎退出码 {exitCode} —— {summary}");
@@ -572,6 +579,13 @@ public partial class MainWindow : Window
             SystemSounds.Asterisk.Play();
         else
             SystemSounds.Exclamation.Play();
+    }
+
+    // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
+    private void OnCancel(object sender, RoutedEventArgs e)
+    {
+        CancelButton.IsEnabled = false;
+        EngineClient.RequestCancel();
     }
 
     // 工单 17：日志为可复制、自动换行的只读文本
@@ -891,6 +905,9 @@ internal static class EngineApi
     public static extern int iu_run(int argc,
         [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
         LineCb outCb, LineCb errCb, IntPtr user);
+
+    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern void iu_request_cancel();
 }
 
 public static class EngineClient
@@ -982,6 +999,17 @@ public static class EngineClient
             onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run 导出）");
             return -1;
         }
+    }
+
+    // 取消当前运行中的任务（引擎在检查点自查；可在任意线程调用）
+    public static void RequestCancel()
+    {
+        try
+        {
+            EngineApi.iu_request_cancel();
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
     }
 
     private static string CleanLine(IntPtr p)
