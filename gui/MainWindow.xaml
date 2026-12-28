@@ -181,8 +181,8 @@
                      VerticalScrollBarVisibility="Auto" Background="White"/>
         </GroupBox>
 
-        <!-- 输入列表：一项一行（文件 / 文件夹标签 + 完整路径），占满内容高度，与左栏以竖直分隔线分开 -->
-        <Border Grid.Column="1" Grid.RowSpan="9" BorderBrush="#FFCCCCCC" BorderThickness="1,0,0,0" Padding="10,0,0,0">
+        <!-- 输入列表：一项一行（文件 / 文件夹标签 + 完整路径），占满内容高度 -->
+        <Border Grid.Column="1" Grid.RowSpan="9" Padding="10,0,0,0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
