@@ -69,7 +69,7 @@ public partial class MainWindow : Window
 {
     private string _modelsDir;
     private List<ModelEntry> _models = new();
-    // 并发保护就是 StartButton.IsEnabled（工单 27 后引擎在进程内同步跑，没有可等待的 Process 对象）
+    // 运行态由 _running 与开始/取消按钮的禁用状态共同守卫（引擎在进程内同步跑，没有可等待的 Process 对象）
 
     // 工单 13：滑条 ↔ 输入框同步的重入保护
     private int _quality = 90;
@@ -102,6 +102,8 @@ public partial class MainWindow : Window
     private FormatConvertSettings _convertSettings = new();
     // 任务运行中：禁止改输入列表与拖入，开始与取消互斥
     private bool _running;
+    // 本批已请求取消：覆盖取消请求落在项切换间隙、当前项仍以退出码 0 结束的情况
+    private bool _cancelRequested;
 
     public MainWindow()
     {
@@ -390,6 +392,19 @@ public partial class MainWindow : Window
     private static bool IsImageFile(string path)
         => ImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
+    // 校验通过的路径统一转为绝对路径；含非法字符等无法解析时返回 null
+    private static string ToFullPath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     // 替换整个列表；非图片文件在加入时被过滤，被忽略的文件写一行日志
     private void ReplaceInputList(IEnumerable<string> paths)
     {
@@ -399,13 +414,14 @@ public partial class MainWindow : Window
         {
             if (string.IsNullOrWhiteSpace(raw))
                 continue;
-            var path = raw.Trim();
-            if (Directory.Exists(path))
+            var trimmed = raw.Trim();
+            var path = ToFullPath(trimmed);
+            if (path != null && Directory.Exists(path))
                 items.Add(new InputItem { Path = path, IsFolder = true });
-            else if (File.Exists(path) && IsImageFile(path))
+            else if (path != null && File.Exists(path) && IsImageFile(path))
                 items.Add(new InputItem { Path = path, IsFolder = false });
             else
-                ignored.Add(Path.GetFileName(path));
+                ignored.Add(Path.GetFileName(path ?? trimmed));
         }
 
         InputList.Items.Clear();
@@ -421,11 +437,11 @@ public partial class MainWindow : Window
     private void RefreshInputListUi()
     {
         InputCountText.Text = $"{InputList.Items.Count} 项";
-        ClearButton.IsEnabled = !_running && InputList.Items.Count > 0;
+        ClearListButton.IsEnabled = !_running && InputList.Items.Count > 0;
         InputBox.Text = InputList.Items.Count == 1 && InputList.Items[0] is InputItem only ? only.Path : "";
     }
 
-    private void OnClearInputs(object sender, RoutedEventArgs e)
+    private void OnClearInputList(object sender, RoutedEventArgs e)
     {
         if (_running)
             return;
@@ -467,6 +483,12 @@ public partial class MainWindow : Window
             dep = VisualTreeHelper.GetParent(dep);
         if (dep is ListBoxItem item)
             item.IsSelected = true;
+    }
+
+    // 处理进行中不弹出右键菜单
+    private void OnInputListContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        e.Handled = _running;
     }
 
     // 输入框回车：有效路径替换列表；无效路径不改列表
@@ -566,12 +588,13 @@ public partial class MainWindow : Window
         }
 
         SetRunningState(true);
+        _cancelRequested = false;
         LogBox.Clear();
         Progress.Value = 0;
         ProgressText.Text = "";
 
         var total = items.Count;
-        var lastExit = 0;
+        var allSucceeded = true;
         for (var idx = 0; idx < total; idx++)
         {
             var k = idx + 1;
@@ -595,18 +618,23 @@ public partial class MainWindow : Window
                 line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStdoutLine(line), index, total)),
                 line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStderrLine(line), index, total))));
             output.End();
-            lastExit = exitCode;
 
             Log($"引擎退出码 {exitCode} —— {EngineExit.Summary(exitCode)}");
 
             if (exitCode == 0)
-                continue;
+            {
+                // 取消请求落在项切换间隙：当前项已成功返回，同样停止整批、跳过剩余项
+                if (!_cancelRequested)
+                    continue;
+                exitCode = EngineExit.Cancelled;
+            }
 
+            allSucceeded = false;
             var remaining = total - k;
             if (exitCode == EngineExit.Cancelled)
             {
                 // 取消：停止整批、跳过剩余项，不计失败
-                ProgressText.Text = "已取消";
+                ProgressText.Text = EngineExit.ProgressTextFor(exitCode);
                 Log(remaining > 0
                     ? $"已取消（第 {k}/{total} 项，剩余 {remaining} 项未处理）"
                     : $"已取消（第 {k}/{total} 项）");
@@ -623,7 +651,7 @@ public partial class MainWindow : Window
         }
 
         // 全部成功：进度文字保持最后一项的完成文字，播放提示音；取消不播放提示音
-        if (lastExit == 0)
+        if (allSucceeded)
             SystemSounds.Asterisk.Play();
 
         SetRunningState(false);
@@ -667,8 +695,7 @@ public partial class MainWindow : Window
         CancelButton.IsEnabled = running;
         InputBox.IsEnabled = !running;
         BrowseButton.IsEnabled = !running;
-        ClearButton.IsEnabled = !running && InputList.Items.Count > 0;
-        InputList.ContextMenu.IsEnabled = !running;
+        ClearListButton.IsEnabled = !running && InputList.Items.Count > 0;
     }
 
     private void ApplyEngineUpdate(EngineLineUpdate update, int itemIndex, int total)
@@ -714,6 +741,7 @@ public partial class MainWindow : Window
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
     private void OnCancel(object sender, RoutedEventArgs e)
     {
+        _cancelRequested = true;
         CancelButton.IsEnabled = false;
         EngineClient.RequestCancel();
     }
