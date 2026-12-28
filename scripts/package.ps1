@@ -43,6 +43,7 @@ if (Test-Path (Join-Path $dist 'Image-Upscale-win64.zip')) { throw "zip already 
 # 1) 引擎（Release，增量构建；构建入口已收编进 scripts/engine-build.bat）
 # 产出 bld\iu_engine.dll（随发布收编）与 bld\image-upscale.exe（测试缝薄壳，不分发）
 & cmd /c (Join-Path $repo 'scripts\engine-build.bat') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "engine build failed (exit $LASTEXITCODE)；工具链可用 IU_VS_PATH / IU_CMAKE / VULKAN_SDK 指定" }
 if (-not (Test-Path (Join-Path $repo 'bld\iu_engine.dll'))) { throw 'engine build failed' }
 
 # 2) GUI self-contained 单文件发布（引擎 DLL 经 -p:EngineDll 收编进单文件）
