@@ -191,6 +191,9 @@ public partial class MainWindow : Window
 
         // 工单 21：显示名 A-Z 排序（不区分大小写），清单顺序不影响展示
         _models.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
+        // 无模型（仅插值缩放）：GUI 固定项，不来自 manifest；置顶显示
+        var modelCount = _models.Count;
+        _models.Insert(0, new ModelEntry { Id = "none", Display = "无（仅插值缩放）", Scales = new List<int> { 2, 3, 4 } });
         foreach (var m in _models)
             ModelBox.Items.Add(m.Display);
 
@@ -202,7 +205,7 @@ public partial class MainWindow : Window
         // 工单 37：窗口几何已改在构造函数显示前恢复，此处不再重复
 
         // 工单 33：启动完成后日志只此一条；工单 52：文案不带「引擎」二字，勿再「补齐」
-        Log($"就绪，已加载 {_models.Count} 个模型");
+        Log($"就绪，已加载 {modelCount} 个模型");
     }
 
     // 恢复尺寸模式 / 倍率 / 宽高 / 格式 / 质量（模型选择已完成，OnModelChanged 已跑过）

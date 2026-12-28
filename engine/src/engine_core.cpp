@@ -94,12 +94,12 @@ static void print_usage()
 {
     log_out("Usage: image-upscale -i input-path [options]...\n\n");
     log_out("  -i input-path        input image (jpg/jpeg/png/webp) or directory\n");
-    log_out("  -m model-id          model id from models/manifest.conf (default: waifu2x_upconv_7_art)\n");
+    log_out("  -m model-id          model id from models/manifest.conf, or 'none' for interpolation-only resize (default: waifu2x_upconv_7_art)\n");
     log_out("  -s scale             ratio mode: native scale of the model (default: 2.0)\n");
     log_out("  --width N            target-size mode: target width (exclusive with -s/--height)\n");
     log_out("  --height N           target-size mode: target height (exclusive with -s/--width)\n");
     log_out("  --denoise level      none/low/mid/high (default: none; model must support it)\n");
-    log_out("  --down-filter f      resize filter when shrinking: lanczos/catmullrom/bicubic/box\n");
+    log_out("  --down-filter f      resize filter when shrinking (and all resizing in -m none mode): lanczos/catmullrom/bicubic/box\n");
     log_out("                       (default: lanczos; only for shrinking — upscaling uses model passes)\n");
     log_out("  -f format            output image format jpg/png/webp/same (default: jpg; same = follow each input)\n");
     log_out("  -q quality           output quality 0-100 for jpg/webp (default: 90)\n");
@@ -803,6 +803,8 @@ struct RunOptions
     bool format_same = false;  // 工单 71：输出格式跟随每个输入自己的格式（扩展名保留输入拼写）
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的 001/002/…
     bool convert_only = false; // 只转换不超分：跳模型/尺寸/降噪，只做解码 → 目标格式重编码
+    bool no_model = false;     // 无模型仅插值缩放（-m none）：不加载模型，直接按目标插值缩放
+    double scale_arg = 1.0;    // 倍率模式的目标倍率（无模型模式用于计算输出尺寸）
     int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
     bool png_keep_alpha = true; // 转换模式 PNG 是否保留透明通道（关 = 铺白底）
     bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略质量）
@@ -1257,7 +1259,7 @@ static FilePlan build_file_plan(const path_t& out_base, int w, int h, int resolv
         return plan;
     }
     const std::wstring file_denoise_seg = file_denoise_seg_of(opt.denoise_auto, resolved_level, naming);
-    plan.direct_resize = is_direct_resize(opt.target_mode, opt.target_is_width, opt.target_value, w, h);
+    plan.direct_resize = opt.no_model || is_direct_resize(opt.target_mode, opt.target_is_width, opt.target_value, w, h);
     plan.outpath = product_path(out_base, naming, file_denoise_seg, fmt.ext, plan.direct_resize,
                                 opt.suffix, single_file, denoise_per_file);
     return plan;
@@ -1772,7 +1774,13 @@ struct FilePipeline
     StageResult transform_by_direct_resize(FileWork& w)
     {
         int exact_w, exact_h;
-        if (opt.target_is_width)
+        if (!opt.target_mode)
+        {
+            // 无模型模式（仅插值缩放）：按倍率直接插值
+            exact_w = std::max(1, (int)((double)w.decoded.w * opt.scale_arg + 0.5));
+            exact_h = std::max(1, (int)((double)w.decoded.h * opt.scale_arg + 0.5));
+        }
+        else if (opt.target_is_width)
         {
             exact_w = opt.target_value;
             exact_h = std::max(1, (int)((double)w.decoded.h * opt.target_value / w.decoded.w + 0.5));
@@ -2195,11 +2203,12 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         return EXIT_PARAM;
     }
 
-    // 转换模式不加载模型：模型清单与参数校验整段跳过
+    // 转换模式与无模型模式（-m none）不加载模型：模型清单与参数校验整段跳过
+    const bool no_model = !convert_only && model_id == PATHSTR("none");
     ModelInfo convert_dummy;
     std::vector<ModelInfo> models;
     const ModelInfo* mi = 0;
-    if (!convert_only)
+    if (!convert_only && !no_model)
     {
     // ---- 模型清单 ----
     // 定位顺序：显式 --models-dir > 引擎目录/models > 引擎上级/models > CWD/models
@@ -2229,7 +2238,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         mi = &convert_dummy;
     }
 
-    if (!convert_only && denoise_auto)
+    if (!convert_only && !no_model && denoise_auto)
     {
         // 工单 44：AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
         // 只有 无/高）会在运行期落到不存在的档位，故 AUTO 要求 无/低/中/高 四档齐备
@@ -2242,14 +2251,19 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         }
         denoise_level = 0; // 具体档位按文件估计（见 run_files）
     }
-    if (!convert_only && mi->denoise.find(denoise_level) == mi->denoise.end())
+    if (!convert_only && !no_model && mi->denoise.find(denoise_level) == mi->denoise.end())
     {
         log_err("model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
         return EXIT_PARAM;
     }
+    if (no_model && (denoise_auto || denoise_level != 0))
+    {
+        log_err("no-model mode only supports --denoise none\n");
+        return EXIT_PARAM;
+    }
 
     // ---- 命名段 ----
-    std::wstring wdisplay(mi->display.begin(), mi->display.end());
+    std::wstring wdisplay = no_model ? L"Resize" : std::wstring(mi->display.begin(), mi->display.end());
     wchar_t scale_seg[24];
     if (target_mode)
     {
@@ -2271,8 +2285,8 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         return n;
     }();
 
-    // 倍率模式：倍数合法性（清单原生倍率）
-    if (!convert_only && !target_mode)
+    // 倍率模式：倍数合法性（清单原生倍率；无模型模式任意正倍率）
+    if (!convert_only && !no_model && !target_mode)
     {
         bool ok = false;
         for (int s : mi->scales)
@@ -2292,7 +2306,12 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             return EXIT_PARAM;
         }
     }
-    const int run_scale = target_mode ? mi->scales.back() : (int)scale_arg;
+    if (no_model && !target_mode && !(scale_arg > 0))
+    {
+        log_err("invalid scale for -m none: %g\n", scale_arg);
+        return EXIT_PARAM;
+    }
+    const int run_scale = no_model ? 1 : (target_mode ? mi->scales.back() : (int)scale_arg);
 
     // 运行期标量参数（工单 61）：构造一律具名赋值（工单 65），不依赖字段顺序
     RunOptions opt = [&] {
@@ -2311,6 +2330,8 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         o.delete_input = delete_input;
         o.sequence = sequence;
         o.convert_only = convert_only;
+        o.no_model = no_model;
+        o.scale_arg = scale_arg;
         o.jpg_subsampling = jpg_subsampling;
         o.png_keep_alpha = png_keep_alpha;
         o.webp_lossless = webp_lossless;
