@@ -52,6 +52,8 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-models.ps1
 | `realcugan-pro` / `realcugan-se` | nihui/realcugan-ncnn-vulkan release | MIT |
 | `digital-art-4x` | upscayl/upscayl resources | Upscayl 官方允许再分发 |
 | `realesr-general-x4v3`（含 `-low` / `-mid` / `-high`） | xinntao/Real-ESRGAN v0.2.5.0 权重经 pnnx 转换 | BSD-3 |
+| `realesrnet-x4plus` | xinntao/Real-ESRGAN v0.1.1 权重经 pnnx 转换 | BSD-3 |
+| `mangajanai-1600p-2x` / `mangajanai-1600p-4x` | the-database/MangaJaNai v1.0.0 ONNX fp16 权重（1600p 档）经 pnnx 转换 | CC BY-NC 4.0（非商业） |
 
 ### 导入自己的模型
 

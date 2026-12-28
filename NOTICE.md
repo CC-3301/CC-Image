@@ -37,7 +37,8 @@ SOFTWARE.
   - `engine/src/stb_image.h` / `stb_image_write.h`（nothings/stb，公有领域）
 - **xinntao/Real-ESRGAN-ncnn-vulkan**（https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan）
   - `engine/src/realesrgan.cpp` / `realesrgan.h` 与配套 shader：RRDB/Compact 架构 tiled 推理内核（含自研 CPU 路径）
-- **xinntao/Real-ESRGAN**（BSD-3）：`scripts/convert-general-x4v3.py` 使用其 SRVGGNetCompact 架构与官方权重（base/wdn 对）经 pnnx 转换出 general-x4v3 四个降噪变体
+- **xinntao/Real-ESRGAN**（BSD-3）：`scripts/convert-general-x4v3.py` 使用其 SRVGGNetCompact 架构与官方权重（base/wdn 对）经 pnnx 转换出 general-x4v3 四个降噪变体；`scripts/convert-realesrnet-x4plus.py` 使用其 RealESRNet_x4plus 权重经 pnnx 转换
+- **the-database/MangaJaNai**（CC BY-NC 4.0，非商业）：`scripts/convert-mangajanai.py` 使用其 V1 ONNX fp16 权重（1600p 档 2x/4x）经 pnnx 转换；`mangajanai-1600p-2x` / `mangajanai-1600p-4x` 模型同受该许可约束，仅限非商业使用
 - 其余依赖以其自身许可证声明：
   - **Tencent/ncnn**（BSD 3-Clause，git submodule）
   - **webmproject/libwebp**（BSD 3-Clause，git submodule）

@@ -22,6 +22,9 @@ def _smoke(workdir, model, scale):
     ("digital-art-4x", 4, (192, 128)),
     ("realesr-general-x4v3", 4, (192, 128)),
     ("waifu2x_upconv_7_photo", 2, (96, 64)),
+    ("mangajanai-1600p-2x", 2, (96, 64)),
+    ("mangajanai-1600p-4x", 4, (192, 128)),
+    ("realesrnet-x4plus", 4, (192, 128)),
 ])
 def test_all_bundled_models_cpu(workdir, model, scale, outsize):
     p, inp = _smoke(workdir, model, scale)

@@ -4,6 +4,8 @@
 #   realcugan pro/se — nihui/realcugan-ncnn-vulkan release（MIT）
 #   digital-art-4x   — upscayl/upscayl resources（Upscayl 官方允许再分发）
 #   general-x4v3     — xinntao/Real-ESRGAN v0.2.5.0 权重（BSD-3）经 pnnx 转换（需 torch+pnnx）
+#   realesrnet-x4plus — xinntao/Real-ESRGAN v0.1.1 权重（BSD-3）经 pnnx 转换（需 torch+pnnx）
+#   mangajanai-1600p — the-database/MangaJaNai v1.0.0 ONNX fp16（CC BY-NC 4.0，非商业）经 pnnx 转换（需 torch+pnnx+onnx+py7zr）
 $ErrorActionPreference = 'Stop'
 
 $repo = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -68,5 +70,19 @@ if (-not (Test-Path (Join-Path $gv3 'realesr-general-x4v3.bin'))) {
     Write-Output 'converting realesr-general-x4v3 via pnnx (torch required)...'
     python (Join-Path $PSScriptRoot 'convert-general-x4v3.py')
 } else { Write-Output "skip (exists): realesr-general-x4v3" }
+
+# 5) realesrnet-x4plus（需 python torch+pnnx）
+$renet = Join-Path $modelsDir 'realesrnet-x4plus'
+if (-not (Test-Path (Join-Path $renet 'realesrnet-x4plus.bin'))) {
+    Write-Output 'converting realesrnet-x4plus via pnnx (torch required)...'
+    python (Join-Path $PSScriptRoot 'convert-realesrnet-x4plus.py')
+} else { Write-Output "skip (exists): realesrnet-x4plus" }
+
+# 6) mangajanai-1600p 2x/4x（需 python torch+pnnx+onnx+py7zr）
+$mj = Join-Path $modelsDir 'mangajanai-1600p-4x'
+if (-not (Test-Path (Join-Path $mj 'mangajanai-1600p-4x.bin'))) {
+    Write-Output 'converting mangajanai-1600p 2x/4x via pnnx (torch required)...'
+    python (Join-Path $PSScriptRoot 'convert-mangajanai.py')
+} else { Write-Output "skip (exists): mangajanai-1600p" }
 
 Write-Output 'all models ready'

@@ -49,6 +49,6 @@ if errorlevel 1 (
 
 set "REPO=%~dp0.."
 echo === configure (ninja, forced layer flags) ===
-"!CMAKE!" -S "%REPO%" -B "%REPO%\bld" -G Ninja -DCMAKE_BUILD_TYPE=Release -DWITH_LAYER_crop=ON -DWITH_LAYER_flatten=ON -DWITH_LAYER_pooling=ON -DWITH_LAYER_scale=ON -DWITH_LAYER_padding=ON -DWITH_LAYER_interp=ON -DWITH_LAYER_cast=ON -DWITH_LAYER_split=ON -DWITH_LAYER_binaryop=ON -DWITH_LAYER_concat=ON -DWITH_LAYER_pixelshuffle=ON -DWITH_LAYER_prelu=ON
+"!CMAKE!" -S "%REPO%" -B "%REPO%\bld" -G Ninja -DCMAKE_BUILD_TYPE=Release -DWITH_LAYER_crop=ON -DWITH_LAYER_flatten=ON -DWITH_LAYER_pooling=ON -DWITH_LAYER_scale=ON -DWITH_LAYER_padding=ON -DWITH_LAYER_interp=ON -DWITH_LAYER_cast=ON -DWITH_LAYER_split=ON -DWITH_LAYER_binaryop=ON -DWITH_LAYER_concat=ON -DWITH_LAYER_pixelshuffle=ON -DWITH_LAYER_prelu=ON -DWITH_LAYER_reorg=ON
 echo === build ===
 "!CMAKE!" --build "%REPO%\bld"

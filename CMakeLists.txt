@@ -129,6 +129,7 @@ if(NOT USE_SYSTEM_NCNN)
     option(WITH_LAYER_priorbox "" OFF)
     option(WITH_LAYER_detectionoutput "" OFF)
     option(WITH_LAYER_interp "" ON) # waifu2x.cpp 的 alpha bicubic 用 Interp，关掉必崩
+    option(WITH_LAYER_reorg "" ON) # MangaJaNai 2x 的 PixelUnshuffle 用 Reorg
     option(WITH_LAYER_deconvolutiondepthwise "" OFF)
     option(WITH_LAYER_shufflechannel "" OFF)
     option(WITH_LAYER_instancenorm "" OFF)
