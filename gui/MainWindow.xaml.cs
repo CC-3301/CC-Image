@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.ComponentModel;
 using Microsoft.Win32;
@@ -55,11 +57,19 @@ public class ModelEntry
     public bool HasOwnDenoiseSlot => SupportsDenoise && !DenoiseComplete;
 }
 
+// 输入列表的一项：一个文件或一个文件夹（文件夹不展开，内部由引擎递归处理）
+public class InputItem
+{
+    public string Path { get; set; } = "";
+    public bool IsFolder { get; set; }
+    public string KindLabel => IsFolder ? "文件夹" : "文件";
+}
+
 public partial class MainWindow : Window
 {
     private string _modelsDir;
     private List<ModelEntry> _models = new();
-    // 并发保护就是 StartButton.IsEnabled（工单 27 后引擎在进程内同步跑，没有可等待的 Process 对象）
+    // 运行态由 _running 与开始/取消按钮的禁用状态共同守卫（引擎在进程内同步跑，没有可等待的 Process 对象）
 
     // 工单 13：滑条 ↔ 输入框同步的重入保护
     private int _quality = 90;
@@ -90,6 +100,10 @@ public partial class MainWindow : Window
     // 格式转换：勾选状态与设置窗口各项（构造函数读定，退出时无条件写回）
     private bool _convertOnly;
     private FormatConvertSettings _convertSettings = new();
+    // 任务运行中：禁止改输入列表与拖入，开始与取消互斥
+    private bool _running;
+    // 本批已请求取消：覆盖取消请求落在项切换间隙、当前项仍以退出码 0 结束的情况
+    private bool _cancelRequested;
 
     public MainWindow()
     {
@@ -361,12 +375,131 @@ public partial class MainWindow : Window
 
     private void OnBrowse(object sender, RoutedEventArgs e)
     {
+        if (_running)
+            return;
         var dlg = new OpenFileDialog
         {
             Filter = "图片 (jpg/jpeg/png/webp)|*.jpg;*.jpeg;*.png;*.webp|所有文件|*.*"
         };
         if (dlg.ShowDialog() == true)
-            InputBox.Text = dlg.FileName;
+            ReplaceInputList(new[] { dlg.FileName });
+    }
+
+    // ---- 输入列表：拖入、输入框回车、浏览、开始前的手动输入都替换整个列表，不追加 ----
+
+    private static readonly string[] ImageExtensions = { ".jpg", ".jpeg", ".png", ".webp" };
+
+    private static bool IsImageFile(string path)
+        => ImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    // 校验通过的路径统一转为绝对路径；含非法字符等无法解析时返回 null
+    private static string ToFullPath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    // 替换整个列表；非图片文件在加入时被过滤，被忽略的文件写一行日志
+    private void ReplaceInputList(IEnumerable<string> paths)
+    {
+        var items = new List<InputItem>();
+        var ignored = new List<string>();
+        foreach (var raw in paths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            var trimmed = raw.Trim();
+            var path = ToFullPath(trimmed);
+            if (path != null && Directory.Exists(path))
+                items.Add(new InputItem { Path = path, IsFolder = true });
+            else if (path != null && File.Exists(path) && IsImageFile(path))
+                items.Add(new InputItem { Path = path, IsFolder = false });
+            else
+                ignored.Add(Path.GetFileName(path ?? trimmed));
+        }
+
+        InputList.Items.Clear();
+        foreach (var item in items)
+            InputList.Items.Add(item);
+        RefreshInputListUi();
+
+        if (ignored.Count > 0)
+            Log($"已忽略 {ignored.Count} 个非图片文件：{string.Join("、", ignored)}");
+    }
+
+    // 列表变化后同步：计数、清空按钮可用性、输入框（恰好 1 项时显示该项完整路径，其余为空）
+    private void RefreshInputListUi()
+    {
+        InputCountText.Text = $"{InputList.Items.Count} 项";
+        ClearListButton.IsEnabled = !_running && InputList.Items.Count > 0;
+        InputBox.Text = InputList.Items.Count == 1 && InputList.Items[0] is InputItem only ? only.Path : "";
+    }
+
+    private void OnClearInputList(object sender, RoutedEventArgs e)
+    {
+        if (_running)
+            return;
+        InputList.Items.Clear();
+        RefreshInputListUi();
+    }
+
+    private void DeleteSelectedInput()
+    {
+        if (InputList.SelectedItem is not InputItem)
+            return;
+        InputList.Items.Remove(InputList.SelectedItem);
+        RefreshInputListUi();
+    }
+
+    private void OnDeleteItemClick(object sender, RoutedEventArgs e)
+    {
+        if (_running)
+            return;
+        DeleteSelectedInput();
+    }
+
+    // 焦点在列表时按 Delete 删除选中项
+    private void OnInputListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_running || e.Key != Key.Delete)
+            return;
+        DeleteSelectedInput();
+        e.Handled = true;
+    }
+
+    // 右键点在某一项上时先选中它，右键菜单「删除」删的是这一项
+    private void OnInputListRightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_running)
+            return;
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not ListBoxItem)
+            dep = VisualTreeHelper.GetParent(dep);
+        if (dep is ListBoxItem item)
+            item.IsSelected = true;
+    }
+
+    // 处理进行中不弹出右键菜单
+    private void OnInputListContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        e.Handled = _running;
+    }
+
+    // 输入框回车：有效路径替换列表；无效路径不改列表
+    private void OnInputBoxKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_running || e.Key != Key.Enter)
+            return;
+        if (!IsValidInput(InputBox.Text))
+            return;
+        ReplaceInputList(new[] { InputBox.Text });
+        e.Handled = true;
     }
 
     // 窗口级隧道拖拽事件：先于输入框、下拉、文本框、日志框等子控件接收，只拦截文件拖放
@@ -374,107 +507,205 @@ public partial class MainWindow : Window
 
     private void OnDrop(object sender, DragEventArgs e) => HandleDrop(e);
 
-    private static void HandleDragOver(DragEventArgs e)
+    private void OnDragLeave(object sender, DragEventArgs e)
+    {
+        // 子控件之间移动也会触发隧道 DragLeave，只有指针离开窗口才收起遮罩
+        var pos = e.GetPosition(this);
+        if (pos.X < 0 || pos.Y < 0 || pos.X > ActualWidth || pos.Y > ActualHeight)
+            HideDropOverlay();
+    }
+
+    private void HandleDragOver(DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            HideDropOverlay();
             return;
+        }
+        if (_running)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            HideDropOverlay();
+            return;
+        }
         e.Effects = DragDropEffects.Copy;
         e.Handled = true;
+        DropOverlay.Visibility = Visibility.Visible;
     }
 
     private void HandleDrop(DragEventArgs e)
     {
+        HideDropOverlay();
+        if (_running)
+            return;
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
-            InputBox.Text = files[0];
+            ReplaceInputList(files);
             e.Handled = true;
         }
     }
 
+    private void HideDropOverlay() => DropOverlay.Visibility = Visibility.Collapsed;
+
     private async void OnStart(object sender, RoutedEventArgs e)
     {
-        var input = InputBox.Text;
-        if (!IsValidInput(input))
+        if (_running)
+            return;
+
+        // 输入框有内容：有效路径先替换列表再执行；无效路径提示且不执行
+        if (!string.IsNullOrWhiteSpace(InputBox.Text))
+        {
+            if (!IsValidInput(InputBox.Text))
+            {
+                MessageBox.Show("请先选择有效的输入文件或文件夹", "提示");
+                return;
+            }
+            ReplaceInputList(new[] { InputBox.Text });
+        }
+
+        var items = InputList.Items.Cast<InputItem>().ToList();
+        if (items.Count == 0)
         {
             MessageBox.Show("请先选择有效的输入文件或文件夹", "提示");
             return;
         }
+
         var convertOnly = _convertOnly;
         var m = convertOnly ? null : _models[ModelBox.SelectedIndex];
-        // 参数走数组（P/Invoke wchar_t**），无需引号转义；超分模式下 --models-dir 由 GUI 显式传入
-        var args = new List<string>();
-        if (!EngineArgs.TryBuild(new EngineArgsRequest
-            {
-                Input = input,
-                ConvertOnly = convertOnly,
-                ModelId = m?.Id,
-                ModelsDir = _modelsDir,
-                ScaleMode = ModeScale.IsChecked == true ? "ratio" : ModeWidth.IsChecked == true ? "width" : "height",
-                ScaleText = ScaleBox.SelectedItem?.ToString(),
-                WidthText = WidthBox.Text,
-                HeightText = HeightBox.Text,
-                DenoiseIndex = DenoiseBox.SelectedIndex,
-                DenoiseLevels = _denoiseLevels,
-                DownFilterIndex = DownFilterBox.SelectedIndex,
-                OutputFormatIndex = FormatBox.SelectedIndex,
-                Quality = _quality,
-                AddSuffix = _addSuffix,
-                DeleteInput = _deleteInput,
-                SequenceRename = _sequenceRename,
-                Convert = _convertSettings,
-            }, args, out var argError))
+
+        // 参数只依赖界面设置，先为每项构建；任一项构建失败都不开始
+        var batchArgs = new List<string[]>();
+        foreach (var item in items)
         {
-            MessageBox.Show(argError, "提示");
-            return;
+            var args = new List<string>();
+            if (!TryBuildArgs(item.Path, convertOnly, m, args, out var argError))
+            {
+                MessageBox.Show(argError, "提示");
+                return;
+            }
+            batchArgs.Add(args.ToArray());
         }
 
-        if (convertOnly)
-            Log($"开始：{Path.GetFileName(input)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）");
-        else
-            Log($"开始：{Path.GetFileName(input)}（{m.Display}）");
-
-        StartButton.IsEnabled = false;
-        CancelButton.IsEnabled = true;
+        SetRunningState(true);
+        _cancelRequested = false;
+        LogBox.Clear();
         Progress.Value = 0;
         ProgressText.Text = "";
-        LogBox.Clear();
-        var output = new EngineOutputAdapter();
-        output.Begin();
 
-        var exitCode = await Task.Run(() => EngineClient.Run(
-            args.ToArray(),
-            line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStdoutLine(line))),
-            line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStderrLine(line)))));
+        var total = items.Count;
+        var allSucceeded = true;
+        for (var idx = 0; idx < total; idx++)
+        {
+            var k = idx + 1;
+            var item = items[idx];
+            if (total > 1)
+                Log($"—— 第 {k}/{total} 项 ——");
+            if (convertOnly)
+                Log($"开始：{Path.GetFileName(item.Path)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）");
+            else
+                Log($"开始：{Path.GetFileName(item.Path)}（{m.Display}）");
 
-        StartButton.IsEnabled = true;
-        CancelButton.IsEnabled = false;
-        output.End();
+            // 每项从 0 重新走引擎进度
+            CancelButton.IsEnabled = true;
+            Progress.Value = 0;
+            ProgressText.Text = total > 1 ? $"第 {k}/{total} 项" : "";
+            var output = new EngineOutputAdapter();
+            output.Begin();
+            var index = k;
+            var exitCode = await Task.Run(() => EngineClient.Run(
+                batchArgs[idx],
+                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStdoutLine(line), index, total)),
+                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStderrLine(line), index, total))));
+            output.End();
 
-        // 退出码 4 = 已取消：进度文字显示「已取消」，已完成进度值保持显示
-        var cancelText = EngineExit.ProgressTextFor(exitCode);
-        if (cancelText != null)
-            ProgressText.Text = cancelText;
+            Log($"引擎退出码 {exitCode} —— {EngineExit.Summary(exitCode)}");
 
-        var summary = EngineExit.Summary(exitCode);
-        Log($"引擎退出码 {exitCode} —— {summary}");
-        // 清空输入文件：仅转换模式生效，任务结束（成功/部分失败/取消）后清空输入，不删源文件
-        if (convertOnly && _convertSettings.ClearInput)
-            InputBox.Text = "";
-        // 任务完成不弹窗，仅声音提示（成功 Asterisk / 失败 Exclamation；取消不提示）；汇总在日志区
-        if (exitCode == 0)
-            SystemSounds.Asterisk.Play();
-        else if (exitCode != EngineExit.Cancelled)
+            if (exitCode == 0)
+            {
+                // 取消请求落在项切换间隙：当前项已成功返回，同样停止整批、跳过剩余项
+                if (!_cancelRequested)
+                    continue;
+                exitCode = EngineExit.Cancelled;
+            }
+
+            allSucceeded = false;
+            var remaining = total - k;
+            if (exitCode == EngineExit.Cancelled)
+            {
+                // 取消：停止整批、跳过剩余项，不计失败
+                ProgressText.Text = EngineExit.ProgressTextFor(exitCode);
+                Log(remaining > 0
+                    ? $"已取消（第 {k}/{total} 项，剩余 {remaining} 项未处理）"
+                    : $"已取消（第 {k}/{total} 项）");
+                break;
+            }
+
+            // 失败即停：退出码非 0 且非 4
+            ProgressText.Text = $"第 {k}/{total} 项失败";
+            Log(remaining > 0
+                ? $"失败：第 {k}/{total} 项 {item.Path} —— {EngineExit.Summary(exitCode)}（已停止，剩余 {remaining} 项未处理）"
+                : $"失败：第 {k}/{total} 项 {item.Path} —— {EngineExit.Summary(exitCode)}（已停止）");
             SystemSounds.Exclamation.Play();
+            break;
+        }
+
+        // 全部成功：进度文字保持最后一项的完成文字，播放提示音；取消不播放提示音
+        if (allSucceeded)
+            SystemSounds.Asterisk.Play();
+
+        SetRunningState(false);
+
+        // 清空输入文件：仅转换模式生效，任务结束（成功/失败停止/取消）后清空输入列表与输入框，不删源文件
+        if (convertOnly && _convertSettings.ClearInput)
+        {
+            InputList.Items.Clear();
+            RefreshInputListUi();
+        }
     }
 
-    private void ApplyEngineUpdate(EngineLineUpdate update)
+    // 按界面设置快照为单个输入项构建引擎参数
+    private bool TryBuildArgs(string input, bool convertOnly, ModelEntry m, List<string> args, out string error)
+        => EngineArgs.TryBuild(new EngineArgsRequest
+        {
+            Input = input,
+            ConvertOnly = convertOnly,
+            ModelId = m?.Id,
+            ModelsDir = _modelsDir,
+            ScaleMode = ModeScale.IsChecked == true ? "ratio" : ModeWidth.IsChecked == true ? "width" : "height",
+            ScaleText = ScaleBox.SelectedItem?.ToString(),
+            WidthText = WidthBox.Text,
+            HeightText = HeightBox.Text,
+            DenoiseIndex = DenoiseBox.SelectedIndex,
+            DenoiseLevels = _denoiseLevels,
+            DownFilterIndex = DownFilterBox.SelectedIndex,
+            OutputFormatIndex = FormatBox.SelectedIndex,
+            Quality = _quality,
+            AddSuffix = _addSuffix,
+            DeleteInput = _deleteInput,
+            SequenceRename = _sequenceRename,
+            Convert = _convertSettings,
+        }, args, out error);
+
+    // 运行态切换：开始与取消互斥；处理中禁止拖入与改列表，输入框与浏览灰置
+    private void SetRunningState(bool running)
+    {
+        _running = running;
+        StartButton.IsEnabled = !running;
+        CancelButton.IsEnabled = running;
+        InputBox.IsEnabled = !running;
+        BrowseButton.IsEnabled = !running;
+        ClearListButton.IsEnabled = !running && InputList.Items.Count > 0;
+    }
+
+    private void ApplyEngineUpdate(EngineLineUpdate update, int itemIndex, int total)
     {
         if (update == null)
             return;
         if (update.ProgressValue.HasValue)
             Progress.Value = update.ProgressValue.Value;
         if (update.ProgressText != null)
-            ProgressText.Text = update.ProgressText;
+            ProgressText.Text = total > 1 ? $"第 {itemIndex}/{total} 项 · {update.ProgressText}" : update.ProgressText;
         if (update.LogLine != null)
             Log(update.LogLine);
     }
@@ -510,6 +741,7 @@ public partial class MainWindow : Window
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
     private void OnCancel(object sender, RoutedEventArgs e)
     {
+        _cancelRequested = true;
         CancelButton.IsEnabled = false;
         EngineClient.RequestCancel();
     }
