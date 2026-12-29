@@ -60,8 +60,6 @@
 - **两轴轨迹**：r1 双 `approved` → r2 双 `approved` → **r3 双 `approved`**（spec 轴 4 条 P2、standards 轴 3 条 P2，全 report-only）。
 - **gate**：引擎构建（无待编译改动）+ `dotnet build gui` 0 警告 0 错误 + `pytest tests -q` **100 passed**，会话末尾无跳过告警。
 - **残余风险**：AC2 的**鼠标点选**路径无自动化覆盖（GUI 无测试框架，spec 定案），需人工点一遍。
-- **候选（未做）**：`docs/lessons.md §2.4` 可考虑补一条不变量——「与模型无关的记忆值必须在构造函数读定」在 #49 / #51 / #59 已三例，
-  属记忆文档变更，按 AGENTS「记忆维护规则」需维护者先点头。
 
 ### 结票（维护者 2026-09-20）
 

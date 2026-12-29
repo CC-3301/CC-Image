@@ -1,7 +1,7 @@
 // waifu2x implemented with ncnn library
 
 #include "waifu2x.h"
-#include "iu_log.h" // 统一日志出口（经引擎回调交宿主显示，不直写 stderr；lessons §1.3）
+#include "iu_log.h" // 统一日志出口（经引擎回调交宿主显示，不直写 stderr）
 
 #include <algorithm>
 #include <vector>

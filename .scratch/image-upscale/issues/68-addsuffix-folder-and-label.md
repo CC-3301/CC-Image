@@ -52,10 +52,10 @@
 
 - **裁决**：两轴均 `needs-fix`。
 - **[P1] 产物撞同批另一个输入 → 静默丢数据（已修）**：目录 + 关后缀段时，同目录 `a.png` + `a.jpg` 配 `-f jpg` 会让
-  a.png 的产物正好是 a.jpg。**先按 lessons §3.13 做探针**（`bld/image-upscale.exe -i dir -f jpg --no-rename -v`，夹具 32×32 同 stem）：
+  a.png 的产物正好是 a.jpg。**先做探针**（`bld/image-upscale.exe -i dir -f jpg --no-rename -v`，夹具 32×32 同 stem）：
   实测遍历顺序 `a.jpg` 在前 → a.jpg 先被自己的产物原地覆盖，随后 a.png 的产物又把 a.jpg 盖掉 → **原 a.jpg 从未被处理就消失，退出码仍为 0**；
   顺序反过来则是 a.jpg 读到 a.png 刚写出的产物 → 同一张图被放大两轮。
-  修法：跑之前按规范化+大小写折叠路径（`canonical_path_key` + `OrdinalLess`，口径同 lessons §3.13）建输入索引，
+  修法：跑之前按规范化+大小写折叠路径（`canonical_path_key` + `OrdinalLess`）建输入索引，
   产物撞上**另一个**输入即 `EXIT_PARAM`（与工单 58「产物覆盖自己」不冲突）。
   **红→绿**：把守卫条件临时改成 `false && …` 重建 → 新用例 `test_no_rename_folder_rejects_product_colliding_with_another_input`
   变红（退出码 0）；恢复后 109 passed。
@@ -66,8 +66,6 @@
   两函数共用 `_AUTO_LEVEL_MARK` 一份标记常量（docstring 也重写）。
 - **[P2] 文档缺口（已修）**：`spec.md` / `GLOSSARY.md` / `README.md` 补上「同批撞车拒绝」与「同名不同扩展名会互相覆盖产物」。
 - **[P2] 票面自相矛盾（已修）**：本票「定案」原写「内部标识符也不改」与「方案要点」的 `Switch*` 统一矛盾 → 定案已按实际实施重写，并记录它取代工单 66 的 AC1 范围。
-- **[P2] 待维护者批准（未改）**：`docs/lessons.md` §2.4 有三处引用因本票过时（删掉的 `_suppressAddSuffixWrite` 当范例、`AddSuffixLabels` 改名、持久化清单缺 `LastDeleteInput` 与旧界面名）——
-  按 `AGENTS.md`「记忆维护规则」需先提案，已随发布确认一并提请。
 
 ### 两轴评审 r2（2026-09-20）
 
@@ -77,11 +75,10 @@
   而 README/spec 已承诺「同名不同扩展名会报错拒绝」→ 契约不符。修法：另建 `by_product` 索引，
   产物撞上别的产物也 `EXIT_PARAM`（文案区分「撞输入」与「两个产物同路」）。
   **红→绿**：把产物间守卫临时改成 `false && …` 重建 → 新用例的 `-f webp` 那一步变红（退出码 0）；恢复后 109 passed。
-- **[P2] 用例漏 webp 维（已修）**：撞车用例补 `-f webp` 与 `a.png` + `a.jpeg` + `-f jpg` 两个形态（lessons §3.2：夹具/维度要盖住被守护的维度）。
+- **[P2] 用例漏 webp 维（已修）**：撞车用例补 `-f webp` 与 `a.png` + `a.jpeg` + `-f jpg` 两个形态（夹具/维度要盖住被守护的维度）。
 - **[P2] 用例断言过弱（已修）**：AUTO 逐文件档位用例只比了干净那张图（若档位退化成恒 0 仍会绿）→ 改为**两张图各跑一次参考产物**逐张比 PSNR。
 - **[P2] 三处错字（已修）**：本轮新增注释把「撤销」写成「撑销」（`rg 撑销` 已零命中）。
 - **[P2] 注释口径自相矛盾（已修）**：`MainWindow.xaml` 的实测口径仍写「780×540」，而本票已把 MinHeight 改成 570 → 改为 780×570。
-- **[P2] 待维护者批准（未改）**：同 r1 的 `docs/lessons.md` §2.4 三项（两轴 r2 均确认「理由正当，不重开轮」）。
 - **新增遗留观察（本票不改）**：**开后缀段**路径下同 stem 两个输入（`a.png` + `a.jpeg` 配 `-f jpg`）也会算到同一产物名
   （产物名带后缀段，工单 02/39 命名规则下必然同路）→ 静默覆盖，属**既有行为**，不在本票范围（守卫只适用于关后缀段这一路，理由已写进代码注释与 spec）。
 

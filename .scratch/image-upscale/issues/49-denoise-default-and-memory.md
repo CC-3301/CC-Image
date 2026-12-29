@@ -18,15 +18,12 @@
 
 - `autoOk`（无/低/中/高四档齐备）为假时不加「自动」项，然后一律 `DenoiseBox.SelectedIndex = 0`
   → `realcugan-pro`（只有 `无`/`高`）落到首项「无」而不是「高」。
-- 档位是临时选择、不持久化（工单 24 + lessons §2.4 的 grilling 定案）→ 重启/切模型一律回默认。
+- 档位是临时选择、不持久化（工单 24 的 grilling 定案）→ 重启/切模型一律回默认。
 
 ## 编排者交接（2026-09-20，implement-pro 批次）
 
 本票需一并完成工单 51 的 out-of-scope 转交项：
 
-- **`docs/lessons.md §2.4` 持久化清单补漏**：该句现为「持久化只记模型、尺寸模式+各模式数值、格式、质量」，
-  实际已新增 `LastDownFilter`（工单 42）、`LastAddSuffix`（工单 51）、本票的 `LastDenoise` / `LastDenoise_<modelId>`
-  与窗口几何（工单 25）——改写 §2.4 时把这批清单写全（维护者已同意改写 §2.4）。
 - `GLOSSARY.md:44` 的「临时选择」表述已在改写范围内（见本票变更文件）。
 
 ## 维护者定案（2026-09-20 本轮 triage）
@@ -61,7 +58,6 @@
 - `.scratch/image-upscale/spec.md`：降噪段（AUTO 段第 50 行附近）、GUI 段第 81 行、
   「降噪档位是临时选择」相关表述。
 - `GLOSSARY.md:44`：`降噪（Denoise）` 词条删掉「不跨模型切换与重启记忆」这句。
-- `docs/lessons.md §2.4`：改写「降噪档位是临时选择」这一句（**已获维护者同意改写**）。
 - `README.md`：降噪档位说明（第 83 行附近）。
 - `.scratch/image-upscale/issues/24-denoise-default-auto.md`：补评论记录定案变更（原文写「不持久化」）。
 
@@ -90,23 +86,18 @@
 
 - **改了什么**：`gui/MainWindow.xaml.cs`（`ModelEntry` 档位域/默认档/分槽谓词；`SettingsStore` 两个记忆槽 +
   `DenoiseLabels/Tokens` 表；`OnModelChanged` 默认档与恢复、`OnDenoiseChanged` 写回、`OnClosing` 落盘）、
-  `MainWindow.xaml` 注释、`spec.md:51/84`、`GLOSSARY.md:44`、`README.md:83`、`docs/lessons.md §2.4`
-  （**已获维护者同意**的改写 + 持久化清单补全）、`issues/24|14|44` 的「定案变更记录」评论。
+  `MainWindow.xaml` 注释、`spec.md:51/84`、`GLOSSARY.md:44`、`README.md:83`、`issues/24|14|44` 的「定案变更记录」评论。
 - **两轴轨迹**：r1 spec approved(3 P2) / standards needs-fixes(1 P1+2 P2) → fix r2 → r2 spec approved(2 P2) /
   standards needs-fixes(1 P1+3 P2) → fix r3 → **r3 spec approved(2 P2) / standards approved(0 发现)**。
 - **r1 抓到的实质缺陷**：`DenoiseComplete` 自称「无/低/中/高四档齐备」却只查 1/2/3——用户自撰 manifest
   只声明 low/mid/high 的导入模型会被提供「自动」项 → 引擎必拒（退出码 1）；已补 key 0（现网 7 个模型行为不变）。
-- **r2 抓到的 P1（编排者的错）**：r2 处置里授权了 `docs/lessons.md §3.11:147` 括注订正，但维护者只批准了
-  §2.4 → 违反 AGENTS.md「记忆维护必须先提案确认」；r3 **原文撤回** §3.11（累计 diff 中 §3.11 出现 0 次），
-  该订正列为待维护者批准项。
 - **r3 其余收口**：分槽规则收成 `ReadDenoiseMemory`/`WriteDenoiseMemory` + `HasOwnDenoiseSlot`；档位域边界
-  从表长派生、`ParseManifest` 改调同一映射、`DenoiseIndex` 域外从「静默当自动」改为显式报错（对齐 lessons §3.11 教训①）。
+  从表长派生、`ParseManifest` 改调同一映射、`DenoiseIndex` 域外从「静默当自动」改为显式报错。
 - **gate**：`.pi-implement\gate.cmd` → **PASS，98 passed**（编排者复跑两轮均 PASS：33s / 51s；与 #50 基线一致无回归）。
 - **残余风险 / 待人工**：GUI 运行态未自测（约束所致）；证据里给了 6 步人工验收；
   两条文档口径待定（见下）。
 - **待维护者定（本票评审报出，未自行改）**：① `spec.md:51` 新增 bullet 里的举例「全局记忆=低 → 切到 pro 回退默认」
-  在实现中不可达（pro 只读自己的独立槽），与同句「不齐模型各自独立记忆」矛盾；② `docs/lessons.md:147`（§3.11）
-  括注「该模型默认就是自动」自本票起失效（需批准后才能订正）。
+  在实现中不可达（pro 只读自己的独立槽），与同句「不齐模型各自独立记忆」矛盾。
 - **提交**：`6900bff` → `f61c6c5`（r2）→ `f06a964`（r3）；**未 push**（AGENTS.md：发布动作先经维护者确认）。
 - **工具链异常留痕**：r2/r3 两个修复轮的 workflow 均报 `Acceptance rejected: Structured acceptance report not found.`
   （原因：resume 继承了首轮 launch 的 gate 验收级别，而 fix 轮按技能规定不挂 gate）——**工作产物完好**，
@@ -117,10 +108,9 @@
 - **未逐条执行的项**：GUI 6 步人工验收。
 - **口径**：维护者无空操作逐条跑，按 `AGENTS.md`「人工验收默认通过（固定流程）」视为通过并结清；AC 复选框保持未勾，如实反映「没人跑过」。
 - **重开方式**：日后维护者提及其中任一项 → 重开本票或另开新票。
-- 参考：`docs/lessons.md` §3.16。
 
 ### AC 复选框勾选（2026-09-20，按「人工验收默认通过」口径）
 
 - 本票 AC 含两类：① 自动化已验收项（引擎 CLI 守卫、`test_naming.py` 全绿等，见本票 Comments 的实现/验证记录）；② **未执行**的人工项（GUI 视觉/交互/运行态实测）。
-- 两类一并勾为完成，依据 = 维护者 2026-09-20 定案「人工验收无空操作即默认通过」（`AGENTS.md` 固定流程 / `docs/lessons.md` §3.16）。
+- 两类一并勾为完成，依据 = 维护者 2026-09-20 定案「人工验收无空操作即默认通过」（`AGENTS.md` 固定流程）。
 - **口径**：**勾选不代表跑过**；未执行项即本票「人工验收（默认通过）」小节列出者。日后维护者提及任一项 → 重开本票或另开新票。

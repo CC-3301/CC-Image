@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 
 $repo = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
-# 版本号真相只有一处：csproj 的 <Version>（工单 31 / lessons §3.9 的候选守卫）。
+# 版本号真相只有一处：csproj 的 <Version>（工单 31 的候选守卫）。
 # 在打包入口强校验：漏改 csproj、或忘记传 -Version 时直接报错，不产出错版本号的包。
 $csprojPath = Join-Path $repo 'gui\ImageUpscaleGui.csproj'
 $csprojVer = [regex]::Match((Get-Content $csprojPath -Raw), '<Version>\s*([^<\s]+)\s*</Version>').Groups[1].Value

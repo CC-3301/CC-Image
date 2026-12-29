@@ -42,7 +42,7 @@ def test_same_keeps_alpha_for_png_input(workdir):
     """「与输入格式相同」+ RGBA PNG：产物仍是 RGBA
 
     alpha 分支（engine 里 `c == 4 && 本文件编码器 != jpg`）必须用**本文件**的编码器 ——
-    退回整批 opt.format 时会静默丢透明而用例仍绿（lessons §3.2：夹具要盖住被守护的维度）。
+    退回整批 opt.format 时会静默丢透明而用例仍绿（夹具要盖住被守护的维度）。
     """
     inp = workdir / "A.png"
     make_png(inp, mode="RGBA")

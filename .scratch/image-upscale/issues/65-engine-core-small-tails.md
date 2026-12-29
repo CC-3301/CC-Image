@@ -17,7 +17,7 @@
 
 1. **`RunOptions::down_filter = 0;` 用字面量重述了同文件的常量**：`RF_LANCZOS3`（约 `:474`，`:1116` 已用它作 CLI 默认）。
    同一个「默认重采样滤镜」概念在文件里有两种写法；同批次的 GUI 半边（工单 60）刚把同形字面量收成了
-   `SettingsStore.DefaultDownFilterIndex`，对齐 `lessons §1.4`「一个概念只允许一处真相」。
+   `SettingsStore.DefaultDownFilterIndex`，对齐「一个概念只允许一处真相」。
    最小修法：初值写 `RF_LANCZOS3`（枚举隐式转 `int`，无新警告风险）。
 2. **聚合初始化的错位风险只消除了一半**：工单 61 把三处逐字重复的实参表收成一处 `run_arch`，
    工单 61 的 r3 又给 `NamingSegments` / `RunOptions` 补了类内默认初值——但那只挡住「漏写花括号 → 未定义值」；

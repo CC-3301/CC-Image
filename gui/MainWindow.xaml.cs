@@ -275,7 +275,7 @@ public partial class MainWindow : Window
             WindowState = WindowState.Maximized;
     }
 
-    // 工单 27：models 目录由 GUI 定位（单一定义来源，lessons §1.4），随后显式传 --models-dir 给引擎
+    // 工单 27：models 目录由 GUI 定位（单一定义来源），随后显式传 --models-dir 给引擎
     // dist 布局：models 与 ImageUpscale.exe 同目录；开发布局：从 bin 输出向上回溯至仓库根
     private static bool LocateModels(out string modelsDir)
     {

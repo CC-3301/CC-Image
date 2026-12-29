@@ -108,7 +108,7 @@ def test_delete_input_skipped_when_output_is_the_input_path(workdir):
 def test_delete_input_skipped_for_uppercase_extension_overwrite(workdir):
     """扩展名大小写不同也指向同一个文件（NTFS 不区分大小写）→ 同样跳过删除
 
-    路径比较带大小写折叠（lessons §3.13 的 CompareStringOrdinal 口径）：误判成「两个文件」
+    路径比较带大小写折叠（CompareStringOrdinal 口径）：误判成「两个文件」
     就会把 `A.PNG` 删掉，而它就是产物本身。
     """
     folder = workdir / "B"

@@ -18,12 +18,12 @@
 
 ncnn 的接口契约是「return 0 if success」（`engine/third_party/ncnn/src/net.h:69-92`），失败返回非 0（例如 `.param` 魔数不是 `7767517` 时，`net.cpp:1317/1692` 会判失败）。
 
-**后果**：权重文件缺失、被截断、或被替换成非 ncnn 内容时，`load()` 仍返回成功 → `engine_core.cpp` 判不出 → **退出码 0、界面显示「完成」**，用户拿到坏图却以为一切正常。这也违反 `docs/lessons.md` §1.5「退出码是两侧共同契约」（GUI 期待模型失败为 2）。
+**后果**：权重文件缺失、被截断、或被替换成非 ncnn 内容时，`load()` 仍返回成功 → `engine_core.cpp` 判不出 → **退出码 0、界面显示「完成」**，用户拿到坏图却以为一切正常。这也违反「退出码是两侧共同契约」（GUI 期待模型失败为 2）。
 
 ## 已做（工作区，未构建未验证）
 
 1. 三个 `load()` 都检查两个返回值，非 0 即 `return -1`（含 `#else` 非 Windows 分支）。
-2. `engine_core.cpp` 加载失败分支额外打印**出问题的那份模型文件路径**：`model files: <path>`（经 `utf8_from_wide` 走回调，符合 lessons §1.3 的输出编码约定）。
+2. `engine_core.cpp` 加载失败分支额外打印**出问题的那份模型文件路径**：`model files: <path>`（经 `utf8_from_wide` 走回调，符合输出编码约定）。
 
 失败时走既有的 `fail(true, ...)` → `infer_failures` → **退出码 2**（`engine_core.cpp:1025-1029`）。
 

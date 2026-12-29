@@ -24,7 +24,7 @@
 - 引擎 `engine/src/engine_core.cpp`：
   - 新增 `--delete-input`（`RunOptions::delete_input`，usage 两行文案）。
   - `run_files`：**成功行之后**、`advance_progress()` 之前执行；产物与输入同路径时跳过（verbose 打 `input kept (output overwrites it): <path>`）；删除失败 → `log_err("cannot delete input: ...")` + `io_failures++`（退出码 3），继续处理后续文件、源图保持原样。
-  - 路径比较 `path_equal_ci()`：两侧先 `weakly_canonical`，再用 `CompareStringOrdinal(..., TRUE)` 做大小写不敏感比较（lessons §3.13 口径；不用 `towlower`，其结果依赖进程 locale）；规范化失败退回逐字符比较，不把"比不了"当成"同一文件"。
+  - 路径比较 `path_equal_ci()`：两侧先 `weakly_canonical`，再用 `CompareStringOrdinal(..., TRUE)` 做大小写不敏感比较（不用 `towlower`，其结果依赖进程 locale）；规范化失败退回逐字符比较，不把"比不了"当成"同一文件"。
 - GUI：`DeleteInputBox`（项由 `SettingsStore.SwitchLabels` 填充）、`_deleteInput` 记忆值在构造函数读定（工单 59 口径）、`OnClosing` 无条件写回；开时向引擎追加 `--delete-input`。
 - `setting.ini`：新增键 `LastDeleteInput`（1 = 开），非法值静默回退默认关。
 
@@ -57,7 +57,6 @@
   改为 `v == "1"`（只认 "1" 为开）；`AddSuffix` 那行保持原写法（v0.2.8 以来的兼容行为，不动）；相关注释两处订正（`SwitchEnabledFromIndex` 的「与 Load 非法值回退一致」已不成立）。
 - **已核实无需改的项**（spec 轴读代码确认）：删除时机在写盘成功之后、同路径与大小写变体均跳过、目录 `--no-rename` 落源文件同目录且 AUTO 逐文件选权重仍生效、两开关无 `IsEnabled`、记忆值构造函数读定 + `OnClosing` 无条件写回、7 条新用例断言真实（含独占锁造写盘失败）。
 - **[P2] 版本号**：`csproj` `0.2.9 → 0.3.0` 不在本票范围内，属维护者 2026-09-20 的发版指示，随发布确认一并说明。
-- **[P2] 待维护者批准（未改）**：`docs/lessons.md` §2.4 的持久化清单缺 `LastDeleteInput`（同 68 票的同类项）。
 
 ### 两轴评审 r3（收敛轮，2026-09-20）——**两轴 approved**（无 P0/P1）
 
@@ -66,7 +65,7 @@
   **红→绿**：把 `io_failures++` 改成空语句重建 → 用例变红（退出码 0）；恢复后 **110 passed**。
   注：这次探针第一次写错了（只给该行追了注释、没改语句），重新做才拿到红 —— 探针本身也要自检。
 - **[P2] 错字（已修）**：README 与引擎注释里把「拒绝」打成「拒绍」（与 r2 的「撑销」同批同类）→ 全仓 `rg 拒绍` 零命中。
-- 两轴均确认 r2 四条修复为真修；r1 遗留的 `docs/lessons.md` §2.4 仍未改（待维护者批准，两轴均认可理由正当，不重开轮）。
+- 两轴均确认 r2 四条修复为真修。
 
 ### 实施（2026-09-20）
 

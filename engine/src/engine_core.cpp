@@ -810,7 +810,7 @@ struct RunOptions
     bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略质量）
 };
 
-// 工单 69/68：路径比较的公共口径（lessons §3.13）—— 先 weakly_canonical，把「输入写 A.PNG、
+// 工单 69/68：路径比较的公共口径 —— 先 weakly_canonical，把「输入写 A.PNG、
 // 产物写 A.png」这类写法差异归一到盘上真实大小写；再用 CompareStringOrdinal(..., TRUE) 做大小写
 // 不敏感比较（不用 towlower：其结果依赖进程 locale）。规范化失败（不存在 / 非法路径）时退回原串
 static std::wstring canonical_path_key(const path_t& p)
@@ -2654,7 +2654,7 @@ IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_li
     g_out_cb = out_cb;
     g_err_cb = err_cb;
     g_user = user;
-    // 模型实现（waifu2x / realcugan / realesrgan）的输出也走宿主回调，不再直写 stderr（lessons §1.3）；
+    // 模型实现（waifu2x / realcugan / realesrgan）的输出也走宿主回调，不再直写 stderr；
     // 每次 iu_run 都重设，避免悬空回调
     iu_set_log_sink(g_err_cb, g_user);
 

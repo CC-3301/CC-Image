@@ -30,7 +30,7 @@ static int list_directory(const path_t& dirpath, std::vector<path_t>& imagepaths
     _WDIR* dir = _wopendir(dirpath.c_str());
     if (!dir)
     {
-        // 不在此直接打印：宽字符路径经 stderr 输出会乱码，且绕过引擎回调（lessons §1.3）
+        // 不在此直接打印：宽字符路径经 stderr 输出会乱码，且绕过引擎回调
         return -1;
     }
 

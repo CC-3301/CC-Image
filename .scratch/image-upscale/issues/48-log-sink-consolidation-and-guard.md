@@ -21,7 +21,7 @@
    `iu_err_sink` 整层删除，`iu_run` 直接 `iu_set_log_sink(g_err_cb, g_user)`，空回调判断只留
    `iu_log_line` 一处。模型侧调用点（`iu_log_path_error`）不变。
 2. **注释去重与清理**：删掉 `utf8_from_wide` 删除后遗留的悬空注释（工单 17 的编码语义已在
-   `iu_log.h` 头注释与 lessons §1.3）；`realcugan.cpp` 两条逐字重复的 `syncgap==3` 警示注释
+   `iu_log.h` 头注释）；`realcugan.cpp` 两条逐字重复的 `syncgap==3` 警示注释
    改为「一条正典（cpu 分支）+ 一条指向式」。
 3. **同语义类型加锚点**：`iu_log.h` 的 `iu_path_t` 与 `filesystem_utils.h` 的 `path_t` 是同一份
    `#if _WIN32` 定义的第二份拷贝，加注释要求同步改（不引入类型断言 —— 不做 include，避免把

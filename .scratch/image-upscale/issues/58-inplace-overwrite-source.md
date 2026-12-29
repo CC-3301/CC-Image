@@ -67,7 +67,7 @@
   `spec.md:78/82`、`README.md:84`、`GLOSSARY.md:48` 四处口径改为「**产物路径与输入路径相同 → 原地覆盖源文件**」
   并补命中（`A.png`/`A.PNG` + `-f png`）与不命中（`A.jpeg` + `-f jpg` → 新增 `A.jpg`）例。
 - **两轴轨迹**：r1 双 `approved`（3 P2）→ fix r2 → r2 双 `approved`（4 P2）→ fix r3 → **r3 双 `approved`**（4 P2 全 report-only）。
-- **编排者裁定留痕**：① 票面原文「`setlocale` 相关引用随之清理」是编排者笔误 → 裁定 **只删守卫与 `CompareStringOrdinal`，保留 `setlocale`**（早于工单 50 存在，决定 `wcstod` 解析 `-s`），票面已订正（`63bfbed`）；② 评审在 diff 里看到的 `docs/lessons.md` 与票面 hunk 是编排者的单独提交（`973a9a9` / `63bfbed`），不属本票交付物。
+- **编排者裁定留痕**：① 票面原文「`setlocale` 相关引用随之清理」是编排者笔误 → 裁定 **只删守卫与 `CompareStringOrdinal`，保留 `setlocale`**（早于工单 50 存在，决定 `wcstod` 解析 `-s`），票面已订正（`63bfbed`）。
 - **安全性依据（评审独立复核成立）**：输入唯一读取点 `engine_core.cpp:686`，读满即 `fclose`（`:712`）→ 写盘在推理/直通缩放/alpha 合成之后（`:1030/:1038/:1043`）
   中途无第二次读输入路径的通路；`probe_denoise_level`（`:391`）仅目录分支调用。故原地写不会读到半写状态。
 - **gate**：`.pi-implement\gate.cmd` → **PASS，98 passed**（编排者复跑三次：43s / 44s / 40s）；`pytest -k no_rename` → 7 passed。
@@ -87,9 +87,8 @@
 - 非空过验证（实施者）：若误判为同路径 → 目录只剩 `A.jpeg` 且字节变化 → 两条断言同时红；并实测 `-f jpeg` 为参数错误（rc 1），确认该边界只有一种形状。
 - gate：**PASS / 99 passed**（编排者复跑 49.68s）。
 - 两轴 r4 判定：spec `approved`、standards `approved`（6 条 P2 均 report-only，已按维护者新立的
-  「「小尾巴」构筑前先问维护者」流程逐条列给维护者，其中 `docs/lessons.md §1.8` 措辞一处本轮已收口）。
-- **归属说明（评审要求核）**：累积 diff 里的 `AGENTS.md`（`dc6f54a`）、`docs/lessons.md`（`973a9a9`）、
-  本票文件（`63bfbed` / `b20abe8`）均为**编排者提交**，不属实施者越界；`dc6f54a` 内容来自维护者
+  「「小尾巴」构筑前先问维护者」流程逐条列给维护者）。
+- **归属说明（评审要求核）**：累积 diff 里的 `AGENTS.md`（`dc6f54a`）、本票文件（`63bfbed` / `b20abe8`）均为**编排者提交**，不属实施者越界；`dc6f54a` 内容来自维护者
   2026-09-20 的口头指示（「以后再发现这种小尾巴，构筑前先找我确认」）。
 
 ### 人工验收（2026-09-20 维护者定案：默认通过）
@@ -97,4 +96,3 @@
 - **未逐条执行的项**：GUI 原地覆盖源文件行为。
 - **口径**：维护者无空操作逐条跑，按 `AGENTS.md`「人工验收默认通过（固定流程）」视为通过并结清；AC 复选框保持未勾，如实反映「没人跑过」。
 - **重开方式**：日后维护者提及其中任一项 → 重开本票或另开新票。
-- 参考：`docs/lessons.md` §3.16。

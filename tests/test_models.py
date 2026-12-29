@@ -185,7 +185,7 @@ def test_model_open_failure_reaches_log_sink(workdir, arch, denoise_token, param
     """模型打不开权重时的提示必须到宿主可见的输出（不是直写 stderr 的宽字符 fprintf）。
 
     三个模型 TU 原先各自 fwprintf(stderr, "_wfopen %ls failed")：GUI 无控制台看不到，
-    宽字符路径还会乱码（lessons §1.3）。现统一走 iu_log.h 的 sink（iu_run 登记宿主回调）。
+    宽字符路径还会乱码。现统一走 iu_log.h 的 sink（iu_run 登记宿主回调）。
     本用例按架构各覆盖一处 _wfopen 失败点：sink 登记被改坏（如 iu_run 不再调
     iu_set_log_sink）时三档一起红，不会静默全绿。
     """
@@ -222,7 +222,7 @@ def test_verbose_reports_resolved_model_variant(workdir):
 
 @needs_engine
 def test_engine_relative_models_wins_over_cwd(tmp_path, workdir):
-    """工单 16 / lessons §1.4：定位顺序为 exe 目录 > exe 上级 > CWD。
+    """工单 16：定位顺序为 exe 目录 > exe 上级 > CWD。
 
     构造：exe 上一级（tmp/models）放一张含 ghost 的清单，CWD（tmp/cwd/models）放真实清单。
     `-m ghost` 若解析到 exe 侧 → 模型文件缺失 → EXIT_INFER(2)；

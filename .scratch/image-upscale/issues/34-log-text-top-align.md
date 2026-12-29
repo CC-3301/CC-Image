@@ -14,7 +14,7 @@
 
 ## Triage 验证（代码确认）
 
-`MainWindow.xaml` 的 Window.Resources 里有隐式样式 `Style TargetType="TextBox"` → `VerticalContentAlignment=Center`（工单 12 为单行输入框加的），该样式同样命中多行的 `LogBox`，导致日志文本垂直居中。与 lessons §2.1 同类：隐式样式波及面失控。
+`MainWindow.xaml` 的 Window.Resources 里有隐式样式 `Style TargetType="TextBox"` → `VerticalContentAlignment=Center`（工单 12 为单行输入框加的），该样式同样命中多行的 `LogBox`，导致日志文本垂直居中。隐式样式波及面失控。
 
 ## 方案
 
@@ -28,7 +28,7 @@ LogBox 显式设置 `VerticalContentAlignment="Top"`（horizontal 本就居左�
 ## Comments
 
 ### 实施记录（2026-09-15）
-- LogBox 显式 `VerticalContentAlignment="Top"` 并注释根因（工单 12 隐式样式波及，lessons §2.1 同款坑）
+- LogBox 显式 `VerticalContentAlignment="Top"` 并注释根因（工单 12 隐式样式波及）
 - 单行输入框（输入/宽/高/质量）不受影响
 
 ### AC 复选框批量勾选（2026-09-20）

@@ -125,7 +125,7 @@ public class SettingsStore
     internal static IEnumerable<int> AllDenoiseLevels => Enumerable.Range(-1, DenoiseTokens.Length);
     internal static int MaxDenoiseLevel => DenoiseTokens.Length - 2;
 
-    // 档位 → 表下标；域外**不静默当「自动」**（lessons §3.11 教训①：值来自另一个集合的查表
+    // 档位 → 表下标；域外**不静默当「自动」**（值来自另一个集合的查表
     // 先 find 再取值）。调用点传入的都是经 ModelEntry.IsDenoiseLevelAvailable / Load 校验过的档位，
     // 域外即代码错误
     private static int DenoiseIndex(int level) => level >= -1 && level <= MaxDenoiseLevel

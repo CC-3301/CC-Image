@@ -24,7 +24,7 @@
    `mkdir` → `make_png` → `_reference_product` → `run_engine([... --no-rename])` 与 `_run_in_place` 同形，
    只差夹具尺寸与 `--width`。可给 `_run_in_place` 加 `size=` / `args=` 两个带默认值的参数收回这一份；
    注意别为单一调用者开一堆参数（反向也是 smell），收不收由维护者定。
-4. **两条原地覆盖用例缺 `lessons §1.8` 的格式判据**：大写扩展名例、西里尔例只有 `size` 断言，
+4. **两条原地覆盖用例缺格式判据**：大写扩展名例、西里尔例只有 `size` 断言，
    没有 `img.format`（同区域另两例已有）。既有行，非工单 63 引入。
 
 ## Acceptance criteria
@@ -32,13 +32,13 @@
 - [x] `tests/` 内不再有自建 `.tmp.png` 中转的 webp 夹具（实测 `rg "tmp\.png"` 在 `tests/` **0 命中**，比票面「只剩 conftest 一处」更彻底）
 - [x] `make_gray_jpg` 的名字或 docstring 与其实际用途一致（改名 `make_jpg` + docstring 写明「灰度内容，只供结构型断言」）
 - [x] 原地覆盖的脚手架在 `tests/test_naming.py` 内只有一处（`_run_in_place`，四个调用点全走它）
-- [x] 四条原地覆盖用例都带 `lessons §1.8` 的「退出码 + 尺寸 + 格式 + PSNR」四项
+- [x] 四条原地覆盖用例都带「退出码 + 尺寸 + 格式 + PSNR」四项
 - [x] `python -m pytest tests -q` 全绿（100 passed），用例数与改动前一致，末尾无「用例被跳过」告警
 
 ## 未决 / 风险
 
 - 纯整洁度，无用户可见影响；第 4 条是判据厚度，不是覆盖缺口（内容正确性已由 PSNR 兜住）。
-- 改测试基建时注意 `lessons §3.12`（搬助手别把紧邻的 `@needs_engine` 一起删掉）。
+- 改测试基建时注意：搬助手别把紧邻的 `@needs_engine` 一起删掉。
 
 ## Comments
 
@@ -48,6 +48,6 @@
 - **四条落实**：① 两处 webp `.tmp.png` 中转 → `conftest.make_webp`，全 `tests/` 内 `.tmp.png` 归零；② `make_gray_jpg` → `make_jpg`（docstring 写明灰度、只供结构型断言）；③ 直通缩放用例改走 `_run_in_place`（新增带默认值的 `size=` / `args=`），`_reference_product` 不再钉产物名；④ 四条原地覆盖用例齐「退出码 + 尺寸 + 格式 + PSNR」，断言块收成 `_assert_in_place_product`。
 - **同形夹具评估后不收敛（有理由，非遗漏）**：`make_rgba`（alpha 合成语义）、`_make_fine_png`（细网点同时是 PSNR 参考源）、`make_sync_fixture`（RNG 图块 + 返回 path）、`_sparse_dots`（返回 numpy、不落盘）——内容本身就是断言的一部分，强行合并等于换夹具。
 - **两轴轨迹**：r1 双 approved（5 P2）→ fix → r2 双 approved（3 P2）→ fix → r3 双 approved（2 P2）→ fix → r4（注释级 2 P2）→ fix → r5 收敛轮（spec 无新项，standards 报 1 处死赋值）→ fix → **r6 双 approved**。
-- **gate**：引擎无待编译改动 + `dotnet build gui` 0 警告 0 错误 + `pytest tests -q` **100 passed**，无跳过告警；缺引擎路径另验「15 skipped 而非 error」（lessons §3.12）。
+- **gate**：引擎无待编译改动 + `dotnet build gui` 0 警告 0 错误 + `pytest tests -q` **100 passed**，无跳过告警；缺引擎路径另验「15 skipped 而非 error」。
 - **遗留观察已收口**（`aa4a71d`）：`_assert_in_place_product` 无消费者的 `return img` 与 docstring 半句已删（维护者 2026-09-20 定：这类也算小问题，当轮收）；随后两轴复审（按新立的「评审收敛线」只报 P0/P1 与新增 P2）双 approved。
 - **AC 口径说明**：票面 AC1 括号写「`rg "tmp\.png"` 只剩 conftest 一处」，实际做到 0 命中（更强）。

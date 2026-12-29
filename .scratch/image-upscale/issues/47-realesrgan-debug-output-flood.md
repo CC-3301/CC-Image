@@ -22,7 +22,7 @@ GUI 把无法识别的 stderr 行**原样**写进日志面板（`gui/MainWindow.
 - 违背工单 08 的「逐文件汇总」与「全程仅中文」；
 - 与已文档化的 stdout 进度行 `progress d/t`（`engine_core.cpp:652-655`）重复，且 stderr/stdout 两套进度并存；
 - `-g -1`（AGENTS.md 规定的测试后端）下必现。
-- 同时违反 `docs/lessons.md` §1.3「输出统一走回调/统一编码，禁止绕过输出面直接打印」。
+- 同时违反「输出统一走回调/统一编码，禁止绕过输出面直接打印」。
 
 ## 已做（工作区，未构建未验证）
 
@@ -34,7 +34,7 @@ GUI 把无法识别的 stderr 行**原样**写进日志面板（`gui/MainWindow.
 
 ## 备注
 
-`docs/lessons.md` §1.3 的同类残留还有一批（模型加载失败时直写 stderr 的 `_wfopen %ls failed`，见 `waifu2x.cpp` / `realcugan.cpp` / `realesrgan.cpp` 的 `load()`，以及死代码 `filesystem_utils.h:45`），本次未动 —— 它们要在「路径输出统一 UTF-8 + 走回调」的整批整改里一起处理。
+同类残留还有一批（模型加载失败时直写 stderr 的 `_wfopen %ls failed`，见 `waifu2x.cpp` / `realcugan.cpp` / `realesrgan.cpp` 的 `load()`，以及死代码 `filesystem_utils.h:45`），本次未动 —— 它们要在「路径输出统一 UTF-8 + 走回调」的整批整改里一起处理。
 
 ## Comments
 
