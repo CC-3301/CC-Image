@@ -20,6 +20,9 @@ public partial class FormatConvertSettingsWindow : Window
         Result.PngKeepAlpha = current.PngKeepAlpha;
         Result.WebpQuality = current.WebpQuality;
         Result.WebpLossless = current.WebpLossless;
+        Result.AddSuffix = current.AddSuffix;
+        Result.DeleteInput = current.DeleteInput;
+        Result.SequenceRename = current.SequenceRename;
         _jpgQuality = current.JpgQuality;
         _webpQuality = current.WebpQuality;
 
@@ -33,6 +36,13 @@ public partial class FormatConvertSettingsWindow : Window
         PngAlphaBox.Items.Add("关");
         WebpLosslessBox.Items.Add("关");
         WebpLosslessBox.Items.Add("开");
+        foreach (var label in SettingsStore.AddSuffixLabels)
+            ConvertAddSuffixBox.Items.Add(label);
+        foreach (var label in SettingsStore.SwitchLabels)
+        {
+            ConvertDeleteInputBox.Items.Add(label);
+            ConvertSequenceRenameBox.Items.Add(label);
+        }
 
         TargetFormatBox.SelectedIndex = current.TargetFormat switch { "png" => 1, "webp" => 2, _ => 0 };
         ClearInputCheck.IsChecked = current.ClearInput;
@@ -41,6 +51,9 @@ public partial class FormatConvertSettingsWindow : Window
         PngAlphaBox.SelectedIndex = current.PngKeepAlpha ? 0 : 1;
         WebpQualityInput.Text = current.WebpQuality.ToString();
         WebpLosslessBox.SelectedIndex = current.WebpLossless ? 1 : 0;
+        ConvertAddSuffixBox.SelectedIndex = SettingsStore.AddSuffixIndexFrom(current.AddSuffix);
+        ConvertDeleteInputBox.SelectedIndex = SettingsStore.SwitchIndexFrom(current.DeleteInput);
+        ConvertSequenceRenameBox.SelectedIndex = SettingsStore.SwitchIndexFrom(current.SequenceRename);
         ApplyState();
     }
 
@@ -113,6 +126,9 @@ public partial class FormatConvertSettingsWindow : Window
         Result.PngKeepAlpha = PngAlphaBox.SelectedIndex != 1;
         Result.WebpQuality = _webpQuality;
         Result.WebpLossless = WebpLosslessBox.SelectedIndex == 1;
+        Result.AddSuffix = SettingsStore.AddSuffixTokenAt(ConvertAddSuffixBox.SelectedIndex);
+        Result.DeleteInput = SettingsStore.SwitchEnabledFromIndex(ConvertDeleteInputBox.SelectedIndex, false);
+        Result.SequenceRename = SettingsStore.SwitchEnabledFromIndex(ConvertSequenceRenameBox.SelectedIndex, false);
         DialogResult = true;
     }
 

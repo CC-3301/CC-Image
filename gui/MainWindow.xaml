@@ -122,7 +122,8 @@
             </StackPanel>
         </GroupBox>
 
-        <!-- 文件处理：产物命名与源文件去留。三个控件都与模型/尺寸/编码无关，任何输入状态下都不灰置 ——
+        <!-- 文件处理：超分模式的产物命名与源文件去留（转换模式改在「格式转换设置」窗口独立配置）。
+             三个控件都与模型/尺寸/编码无关，非转换模式下任何输入状态都不灰置；勾选「只转换不超分」时整组灰置 ——
              添加后缀（四态：开（两者）/开（文件夹）/开（文件）/关）决定段落在输出文件夹名还是产物文件名上；
              删除输入文件开启后引擎在产物写盘成功时删掉源文件（产物与输入同路径即原地覆盖时跳过）；
              序列化重命名开启后产物名主干换成 001/002/…（按现有文件名的自然序发号，每个目录各自从 001 起）。
@@ -131,7 +132,7 @@
              控件宽：添加后缀下拉 106px，由最长项「开（文件夹）」决定（6 个字 = 72px + 控件开销 28px，
                与「降采样方式」同口径：100px 裁字、>106 无收益）；两个开/关下拉 90px。
              行宽约束同「降噪与输出」注释：最小宽度 1000 下左栏内容可用宽 696px，本行三个下拉同排不换行。 -->
-        <GroupBox Grid.Row="4" Header="文件处理" Padding="8" Margin="0,0,0,8">
+        <GroupBox Grid.Row="4" x:Name="FileProcessGroup" Header="文件处理" Padding="8" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="添加后缀：" VerticalAlignment="Center"/>
@@ -148,14 +149,14 @@
             </StackPanel>
         </GroupBox>
 
-        <!-- 格式转换：勾选「只转换不超分」后模型、尺寸模式、降噪与输出四组灰置；
-             文件处理栏照常可用；不设下拉、不显示状态说明文字 -->
+        <!-- 格式转换：勾选「只转换不超分」后模型、尺寸模式、降噪与输出四组与文件处理栏灰置；
+             转换的文件处理在设置窗口里单独配置；不设下拉、不显示状态说明文字 -->
         <GroupBox Grid.Row="5" Header="格式转换" Padding="8" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal">
                 <CheckBox x:Name="ConvertOnlyCheck" Content="只转换不超分"
                           VerticalAlignment="Center" Checked="OnConvertOnlyChanged" Unchecked="OnConvertOnlyChanged"/>
                 <Button x:Name="ConvertSettingsButton" Content="设置" Margin="8,0,0,0"
-                        Padding="10,0" Height="26" Click="OnConvertSettings"/>
+                        Width="96" Height="30" FontSize="13" Click="OnConvertSettings"/>
             </StackPanel>
         </GroupBox>
 

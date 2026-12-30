@@ -25,6 +25,22 @@
             <TextBlock Text="转换完成后：" VerticalAlignment="Center" Width="96"/>
             <CheckBox x:Name="ClearInputCheck" Content="清空输入文件" VerticalAlignment="Center"/>
         </StackPanel>
+        <GroupBox x:Name="FileGroup" Header="文件处理" Padding="10" Margin="0,14,0,0">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="添加后缀：" VerticalAlignment="Center" Width="120"/>
+                    <ComboBox x:Name="ConvertAddSuffixBox" Width="140"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="删除输入文件：" VerticalAlignment="Center" Width="120"/>
+                    <ComboBox x:Name="ConvertDeleteInputBox" Width="90"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="序列化重命名：" VerticalAlignment="Center" Width="120"/>
+                    <ComboBox x:Name="ConvertSequenceRenameBox" Width="90"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
         <GroupBox x:Name="JpgGroup" Header="JPG 设置" Padding="10" Margin="0,6,0,0">
             <StackPanel>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">

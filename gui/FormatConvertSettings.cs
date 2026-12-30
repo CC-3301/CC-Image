@@ -10,4 +10,8 @@ public class FormatConvertSettings
     public bool PngKeepAlpha = true;    // 关 = 铺白底
     public int WebpQuality = 90;        // 0–100；无损时忽略
     public bool WebpLossless = false;
+    // 文件处理：与主窗口「文件处理」栏（超分）互不共享，只在转换模式生效
+    public string AddSuffix = SettingsStore.DefaultAddSuffixToken; // 四态 token，规则同超分
+    public bool DeleteInput = false;
+    public bool SequenceRename = false;
 }

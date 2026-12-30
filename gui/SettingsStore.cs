@@ -32,6 +32,10 @@ public class SettingsStore
     public bool ConvertPngKeepAlpha = true;
     public int ConvertWebpQuality = 90;
     public bool ConvertWebpLossless;
+    // 格式转换的文件处理（与超分「文件处理」栏的 AddSuffix / DeleteInput / SequenceRename 互不共享）
+    public string ConvertAddSuffix = DefaultAddSuffixToken;
+    public bool ConvertDeleteInput;
+    public bool ConvertSequenceRename;
     // 工单 49：降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
     // DenoiseByModel 是档位不齐的模型各自的独立槽（LastDenoise_<modelId>；无键 = 无记录 → 回退默认档）
     public int Denoise = -1;
@@ -201,6 +205,10 @@ public class SettingsStore
             s.ConvertPngKeepAlpha = !(map.TryGetValue("LastConvertPngKeepAlpha", out v) && v == "0");
             s.ConvertWebpQuality = TryQuality(map, "LastConvertWebpQuality", 90);
             s.ConvertWebpLossless = map.TryGetValue("LastConvertWebpLossless", out v) && v == "1";
+            // 格式转换的文件处理：添加后缀同超分口径（缺键/非法值回退开（两者）），两个开关只认 "1" 为开
+            s.ConvertAddSuffix = AddSuffixTokenFrom(map.TryGetValue("LastConvertAddSuffix", out v) ? v : null);
+            s.ConvertDeleteInput = map.TryGetValue("LastConvertDeleteInput", out v) && v == "1";
+            s.ConvertSequenceRename = map.TryGetValue("LastConvertSeqRename", out v) && v == "1";
 
             // 工单 49：降噪记忆（全局槽缺键/非法值 → 默认「自动」；独立槽的非法条目丢弃 → 该模型回退默认档）
             s.Denoise = map.TryGetValue("LastDenoise", out v) ? DenoiseLevelOfToken(v) : -1;
@@ -261,6 +269,9 @@ public class SettingsStore
             sb.AppendLine($"LastConvertPngKeepAlpha={(s.ConvertPngKeepAlpha ? 1 : 0)}");
             sb.AppendLine($"LastConvertWebpQuality={s.ConvertWebpQuality}");
             sb.AppendLine($"LastConvertWebpLossless={(s.ConvertWebpLossless ? 1 : 0)}");
+            sb.AppendLine($"LastConvertAddSuffix={s.ConvertAddSuffix}");
+            sb.AppendLine($"LastConvertDeleteInput={(s.ConvertDeleteInput ? 1 : 0)}");
+            sb.AppendLine($"LastConvertSeqRename={(s.ConvertSequenceRename ? 1 : 0)}");
             // 工单 49：降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）
             sb.AppendLine($"LastDenoise={DenoiseTokenOfLevel(s.Denoise)}");
             foreach (var kv in s.DenoiseByModel.OrderBy(kv => kv.Key, StringComparer.Ordinal))

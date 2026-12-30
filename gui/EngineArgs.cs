@@ -38,14 +38,15 @@ internal static class EngineArgs
             args.Add("--models-dir");
             args.Add(req.ModelsDir);
         }
+        // 文件处理三开关：转换模式用格式转换设置里的独立值，超分用主窗口「文件处理」栏的值
         // 添加后缀四态：段落在输出文件夹名还是产物文件名上（引擎侧 --no-rename 是 none 的同义写法）
         args.Add("--suffix");
-        args.Add(req.AddSuffix);
+        args.Add(req.ConvertOnly ? req.Convert.AddSuffix : req.AddSuffix);
         // 产物写盘成功后删除输入文件（引擎侧在产物与输入同路径时跳过删除）
-        if (req.DeleteInput)
+        if (req.ConvertOnly ? req.Convert.DeleteInput : req.DeleteInput)
             args.Add("--delete-input");
         // 序列化重命名：产物名主干换成按自然序发的编号（引擎侧每目录各自从 001 起）
-        if (req.SequenceRename)
+        if (req.ConvertOnly ? req.Convert.SequenceRename : req.SequenceRename)
             args.Add("--sequence");
 
         if (req.ConvertOnly)

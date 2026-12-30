@@ -161,6 +161,9 @@ public partial class MainWindow : Window
             PngKeepAlpha = s.ConvertPngKeepAlpha,
             WebpQuality = s.ConvertWebpQuality,
             WebpLossless = s.ConvertWebpLossless,
+            AddSuffix = s.ConvertAddSuffix,
+            DeleteInput = s.ConvertDeleteInput,
+            SequenceRename = s.ConvertSequenceRename,
         };
         ConvertOnlyCheck.IsChecked = _convertOnly;
         ApplyConvertOnlyState();
@@ -716,7 +719,7 @@ public partial class MainWindow : Window
     private static string ConvertFormatLabel(string fmt)
         => fmt switch { "png" => "PNG", "webp" => "WebP", _ => "JPG" };
 
-    // 勾选「只转换不超分」：模型、尺寸模式、降噪与输出四组灰置；文件处理栏照常可用
+    // 勾选「只转换不超分」：模型、尺寸模式、降噪与输出四组与文件处理栏灰置（转换的文件处理在设置窗口里单独配置）
     private void OnConvertOnlyChanged(object sender, RoutedEventArgs e)
     {
         _convertOnly = ConvertOnlyCheck.IsChecked == true;
@@ -729,6 +732,7 @@ public partial class MainWindow : Window
         ModelGroup.IsEnabled = enabled;
         SizeModeGroup.IsEnabled = enabled;
         DenoiseOutputGroup.IsEnabled = enabled;
+        FileProcessGroup.IsEnabled = enabled;
     }
 
     // 「设置」：模态窗口；确定才写回，取消/关窗丢弃本次改动
@@ -796,6 +800,9 @@ public partial class MainWindow : Window
         s.ConvertPngKeepAlpha = _convertSettings.PngKeepAlpha;
         s.ConvertWebpQuality = _convertSettings.WebpQuality;
         s.ConvertWebpLossless = _convertSettings.WebpLossless;
+        s.ConvertAddSuffix = _convertSettings.AddSuffix;
+        s.ConvertDeleteInput = _convertSettings.DeleteInput;
+        s.ConvertSequenceRename = _convertSettings.SequenceRename;
 
         // 降噪记忆：全局槽写当前值，独立槽按已加载模型清单生成（没被用户碰过的模型
         // 写其默认档，键因此在 setting.ini 里总是可见）；键名按 ini 语法回读
