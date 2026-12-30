@@ -162,6 +162,7 @@ public partial class MainWindow : Window
             WebpQuality = s.ConvertWebpQuality,
             WebpLossless = s.ConvertWebpLossless,
             AddSuffix = s.ConvertAddSuffix,
+            OnExist = s.ConvertOnExist,
             DeleteInput = s.ConvertDeleteInput,
             SequenceRename = s.ConvertSequenceRename,
         };
@@ -801,6 +802,7 @@ public partial class MainWindow : Window
         s.ConvertWebpQuality = _convertSettings.WebpQuality;
         s.ConvertWebpLossless = _convertSettings.WebpLossless;
         s.ConvertAddSuffix = _convertSettings.AddSuffix;
+        s.ConvertOnExist = _convertSettings.OnExist;
         s.ConvertDeleteInput = _convertSettings.DeleteInput;
         s.ConvertSequenceRename = _convertSettings.SequenceRename;
 

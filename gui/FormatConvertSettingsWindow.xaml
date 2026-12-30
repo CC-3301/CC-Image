@@ -32,6 +32,10 @@
                     <ComboBox x:Name="ConvertAddSuffixBox" Width="140"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="输出已存在时：" VerticalAlignment="Center" Width="120"/>
+                    <ComboBox x:Name="ConvertOnExistBox" Width="90"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                     <TextBlock Text="删除输入文件：" VerticalAlignment="Center" Width="120"/>
                     <ComboBox x:Name="ConvertDeleteInputBox" Width="90"/>
                 </StackPanel>

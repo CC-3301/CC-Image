@@ -110,6 +110,9 @@ internal static class EngineArgs
         args.Add("--convert-only");
         args.Add("-f");
         args.Add(convert.TargetFormat);
+        // 输出已存在时：替换（默认）/ 跳过 / 重命名
+        args.Add("--on-exist");
+        args.Add(convert.OnExist);
         if (convert.TargetFormat == "jpg")
         {
             args.Add("-q");

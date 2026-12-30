@@ -63,6 +63,13 @@ internal sealed class EngineOutputAdapter
             var outPath = body.Split(" -> ")[^1];
             return new EngineLineUpdate { LogLine = "✔ 成功：" + Path.GetFileName(outPath.Trim()) };
         }
+        if (line.EndsWith(" skipped (exists)"))
+        {
+            // 引擎跳过行（输出已存在）："<输入路径> -> <输出路径> skipped (exists)"（stdout，UTF-8）
+            var body = line[..^17];
+            var outPath = body.Split(" -> ")[^1];
+            return new EngineLineUpdate { LogLine = "跳过：" + Path.GetFileName(outPath.Trim()) };
+        }
         return new EngineLineUpdate { LogLine = line };
     }
 

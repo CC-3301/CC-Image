@@ -119,6 +119,8 @@ static void print_usage()
     log_out("  --subsampling c      JPG chroma subsampling for --convert-only: 420 (default)/422/444\n");
     log_out("  --png-alpha mode     PNG alpha for --convert-only: keep (default)/white\n");
     log_out("  --webp-lossless      WebP lossless encoding for --convert-only (ignores -q)\n");
+    log_out("  --on-exist mode      what to do when the output path already exists: replace\n");
+    log_out("                       (default) / skip / rename (append _1, _2, ...)\n");
     log_out("  -v                   verbose output\n");
     log_out("  -h                   show this help\n");
 }
@@ -770,6 +772,14 @@ enum SuffixMode
     SUFFIX_NONE = 3    // 关：都不带
 };
 
+// 输出已存在时的处理（转换模式）：替换默认；跳过不处理该文件；重命名同目录取 名_1/名_2…
+enum OnExistMode
+{
+    ON_EXIST_REPLACE = 0,
+    ON_EXIST_SKIP = 1,
+    ON_EXIST_RENAME = 2
+};
+
 // 是否建输出目录、把段挂在该目录名上（开（两者）/开（文件夹））
 static bool suffix_uses_folder(SuffixMode mode)
 {
@@ -803,6 +813,7 @@ struct RunOptions
     bool format_same = false;  // 工单 71：输出格式跟随每个输入自己的格式（扩展名保留输入拼写）
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的 001/002/…
     bool convert_only = false; // 只转换不超分：跳模型/尺寸/降噪，只做解码 → 目标格式重编码
+    OnExistMode on_exist = ON_EXIST_REPLACE; // 产物路径已存在时：替换默认，跳过不处理，重命名加 _1/_2…
     bool no_model = false;     // 无模型仅插值缩放（-m none）：不加载模型，直接按目标插值缩放
     double scale_arg = 1.0;    // 倍率模式的目标倍率（无模型模式用于计算输出尺寸）
     int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
@@ -941,6 +952,28 @@ static path_t case_variant_entry_name(const path_t& p)
     return (same_ci && actual != want) ? actual : path_t();
 }
 
+// 产物路径是否已在盘上存在（含原地覆盖时目标与输入同路的情况）
+static bool output_path_exists(const path_t& p)
+{
+    std::error_code ec;
+    return std::filesystem::exists(iu_fs_path(p), ec) && !ec;
+}
+
+// 重命名策略的产物路径：同目录下取第一个不存在的 <原主干>_<n><原扩展名>（n 从 1 起）
+static path_t renamed_output_path(const path_t& p)
+{
+    const std::filesystem::path fp = iu_fs_path(p);
+    const path_t stem = iu_fs_path_w(fp.stem());
+    const path_t ext = iu_fs_path_w(fp.extension());
+    for (int n = 1;; ++n)
+    {
+        const path_t cand = iu_fs_path_w(fp.parent_path()
+            / iu_fs_path(stem + L"_" + std::to_wstring(n) + ext));
+        if (!output_path_exists(cand))
+            return cand;
+    }
+}
+
 // 序列化重命名的产物名主干：目录内按自然序从 001 起编号，3 位补零，序号超过 999 时自然变 4 位
 static std::wstring sequence_stem(int index)
 {
@@ -951,9 +984,10 @@ static std::wstring sequence_stem(int index)
 
 // 产物撞车守卫的门控（跑前守卫与运行期守卫共用同一判据）：「序列化重命名」与「删除输入文件」
 // 都关时才拒绝撞车；任一打开即用户主动进入命名/清理模式，产物一律覆盖、不报错
-static bool collision_guard_enabled(bool sequence, bool delete_input)
+static bool collision_guard_enabled(bool sequence, bool delete_input, OnExistMode on_exist)
 {
-    return !sequence && !delete_input;
+    // 跳过/重命名下产物不会盖掉别的输入，也不报撞车错；只保留替换态的既有守卫
+    return !sequence && !delete_input && on_exist == ON_EXIST_REPLACE;
 }
 
 // 工单 71：输入扩展名 → 编码器 token（jpeg/jpg → jpg；大小写不敏感）。
@@ -1006,6 +1040,7 @@ struct ProductCommitter
         int jpg_subsampling = 2;    // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
         bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略质量）
         bool delete_input = false;  // 改名之前删除输入文件（产物与输入同路径时跳过）
+        OnExistMode on_exist = ON_EXIST_REPLACE; // 产物路径已存在时：替换/跳过/重命名
         bool verbose = false;
     };
 
@@ -1014,7 +1049,8 @@ struct ProductCommitter
         Ok,
         EncodeFailed, // 编码失败：未触碰文件系统
         WriteFailed,  // 写临时文件失败：已清掉可能落下的半截临时文件
-        RenameFailed  // 改名失败：完整产物留在临时文件里
+        RenameFailed, // 改名失败：完整产物留在临时文件里
+        Skipped       // 产物路径已存在且策略为跳过：未触碰文件系统
     };
 
     struct Report
@@ -1038,6 +1074,7 @@ struct ProductCommitter
         c.jpg_subsampling = opt.jpg_subsampling;
         c.webp_lossless = opt.webp_lossless;
         c.delete_input = opt.delete_input;
+        c.on_exist = opt.on_exist;
         c.verbose = opt.verbose;
         return c;
     }
@@ -1048,6 +1085,17 @@ struct ProductCommitter
     {
         Report report;
         report.outpath = outpath;
+
+        // 输出已存在时：跳过 / 重命名（替换直接沿原路径覆盖）；判据是写盘前目标路径已存在
+        if (cfg.on_exist != ON_EXIST_REPLACE && output_path_exists(outpath))
+        {
+            if (cfg.on_exist == ON_EXIST_SKIP)
+            {
+                report.outcome = Outcome::Skipped;
+                return report;
+            }
+            report.outpath = renamed_output_path(outpath);
+        }
 
         MemBuffer encoded;
         if (!encode(image, fmt, encoded))
@@ -1348,6 +1396,7 @@ struct FilePipeline
     int done = 0;
     int infer_failures = 0;
     int io_failures = 0;
+    int skipped = 0; // 输出已存在且策略为跳过：不计失败、进度照常推进
     // 开（文件夹）+ 单文件没有输出文件夹可挂段，产物就是源文件本身（同格式即原地覆盖）→ 结尾提示一句
     path_t overwrote_input; // 空 = 没有发生原地覆盖；非空 = 被覆盖的那个输入路径
 
@@ -1651,7 +1700,7 @@ struct FilePipeline
         // 每个序号只过一次本循环：①比序号即排除「产物覆盖自己」，②命中即必是别的输入写的。
         // 门控与跑前守卫同一判据（collision_guard_enabled）：「序列化重命名」与「删除输入文件」
         // 都关时才拒绝；任一打开即用户主动进入命名/清理模式，一律覆盖、不报错。
-        if (collision_guard_enabled(opt.sequence, opt.delete_input))
+        if (collision_guard_enabled(opt.sequence, opt.delete_input, opt.on_exist))
         {
             const std::wstring key = canonical_path_key(w.outpath);
             const ProductCollision collision = check_product_collision(key, (size_t)i, input_index, written);
@@ -1884,6 +1933,15 @@ struct FilePipeline
         w.decoded.pixels = 0;
         w.outpath = report.outpath;
 
+        // 输出已存在且策略为跳过：不写盘、不删输入、不计失败，进度照常推进
+        if (report.outcome == ProductCommitter::Outcome::Skipped)
+        {
+            ++skipped;
+            log_out("%s -> %s skipped (exists)\n",
+                iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+            advance_progress();
+            return StageResult::Ok;
+        }
         if (report.outcome != ProductCommitter::Outcome::Ok)
         {
             fail(false, report.error_msg, w.outpath);
@@ -1926,6 +1984,9 @@ struct FilePipeline
         // 覆盖不可撤销，按四态口径在输出日志最末尾提示（只在确实原地覆盖时出现）
         if (!overwrote_input.empty())
             log_out("output overwrote the input file: %s\n", iu_to_utf8(overwrote_input).c_str());
+
+        if (skipped > 0)
+            log_out("skipped %d (output exists)\n", skipped);
 
         if (infer_failures > 0)
         {
@@ -1978,6 +2039,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的编号
     bool denoise_auto = false; // AUTO：按文件伪影估计自动选档（工单 06）
     bool convert_only = false; // 只转换不超分：不加载模型、不改尺寸，只解码后按 -f 目标格式重编码
+    OnExistMode on_exist = ON_EXIST_REPLACE; // 输出已存在时：替换默认 / 跳过 / 重命名（转换模式由 GUI 传入）
     int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
     bool png_keep_alpha = true; // 转换模式 PNG 保留透明通道（false = 铺白底）
     bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略 -q）
@@ -2135,6 +2197,18 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         else if (wcscmp(a, L"--webp-lossless") == 0)
         {
             webp_lossless = true;
+        }
+        else if (wcscmp(a, L"--on-exist") == 0 && i + 1 < argc)
+        {
+            std::wstring m = argv[++i];
+            if (m == L"replace") on_exist = ON_EXIST_REPLACE;
+            else if (m == L"skip") on_exist = ON_EXIST_SKIP;
+            else if (m == L"rename") on_exist = ON_EXIST_RENAME;
+            else
+            {
+                log_err("invalid --on-exist value (skip/replace/rename)\n");
+                return EXIT_PARAM;
+            }
         }
         else if (wcscmp(a, L"-v") == 0)
         {
@@ -2330,6 +2404,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         o.delete_input = delete_input;
         o.sequence = sequence;
         o.convert_only = convert_only;
+        o.on_exist = on_exist;
         o.no_model = no_model;
         o.scale_arg = scale_arg;
         o.jpg_subsampling = jpg_subsampling;
@@ -2459,7 +2534,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         // 模式下逐文件才知走 SR 还是直通缩放（产物名分别是 -(模型名)-… 与 -(Resize)-…），跑前同样算不准。
         // 门控与运行期守卫同一判据（collision_guard_enabled）：「序列化重命名」与「删除输入文件」
         // 都关时才生效；任一打开即用户主动进入命名/清理模式，产物一律覆盖、不报错
-        const bool collision_guard = collision_guard_enabled(sequence, delete_input);
+        const bool collision_guard = collision_guard_enabled(sequence, delete_input, on_exist);
         const bool name_unknown_before_run = denoise_per_file || (suffix == SUFFIX_FILE && target_mode);
         if (collision_guard && !name_unknown_before_run)
         {

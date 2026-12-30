@@ -34,6 +34,7 @@ public class SettingsStore
     public bool ConvertWebpLossless;
     // 格式转换的文件处理（与超分「文件处理」栏的 AddSuffix / DeleteInput / SequenceRename 互不共享）
     public string ConvertAddSuffix = DefaultAddSuffixToken;
+    public string ConvertOnExist = DefaultOnExistToken; // 输出已存在时：replace | skip | rename
     public bool ConvertDeleteInput;
     public bool ConvertSequenceRename;
     // 工单 49：降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
@@ -83,6 +84,23 @@ public class SettingsStore
     // 「默认开（两者）」的**单一定义来源**：字段初值、下拉未选中/越界回退、ini 缺键/非法值回退都指向它
     internal const int DefaultAddSuffixIndex = 0;
     internal static readonly string DefaultAddSuffixToken = AddSuffixTokens[DefaultAddSuffixIndex];
+
+    // 转换模式「输出已存在时」三态：界面标签 ↔ token / setting.ini 值（**单一定义来源**）
+    internal static readonly string[] OnExistTokens = { "replace", "skip", "rename" };
+    internal static readonly string[] OnExistLabels = { "替换", "跳过", "重命名" };
+    internal const int DefaultOnExistIndex = 0;
+    internal static readonly string DefaultOnExistToken = OnExistTokens[DefaultOnExistIndex];
+
+    // ini 值 / token → 下拉序号（缺键 / 非法值回退默认「替换」）
+    internal static int OnExistIndexFrom(string token)
+    {
+        var i = Array.IndexOf(OnExistTokens, token);
+        return i >= 0 ? i : DefaultOnExistIndex;
+    }
+
+    // 下拉选中项 → token（未选中/越界回退默认项）
+    internal static string OnExistTokenAt(int selectedIndex)
+        => OnExistTokens[selectedIndex >= 0 && selectedIndex < OnExistTokens.Length ? selectedIndex : DefaultOnExistIndex];
 
     // 删除输入文件开关的项 ↔ 语义（「开/关」字面量只此一处；界面项由本表填充，
     // 序号 ↔ 布尔只经下面两个 helper，调项序不会静默反相）
@@ -207,6 +225,7 @@ public class SettingsStore
             s.ConvertWebpLossless = map.TryGetValue("LastConvertWebpLossless", out v) && v == "1";
             // 格式转换的文件处理：添加后缀同超分口径（缺键/非法值回退开（两者）），两个开关只认 "1" 为开
             s.ConvertAddSuffix = AddSuffixTokenFrom(map.TryGetValue("LastConvertAddSuffix", out v) ? v : null);
+            s.ConvertOnExist = map.TryGetValue("LastConvertOnExist", out v) && Array.IndexOf(OnExistTokens, v) >= 0 ? v : DefaultOnExistToken;
             s.ConvertDeleteInput = map.TryGetValue("LastConvertDeleteInput", out v) && v == "1";
             s.ConvertSequenceRename = map.TryGetValue("LastConvertSeqRename", out v) && v == "1";
 
@@ -270,6 +289,7 @@ public class SettingsStore
             sb.AppendLine($"LastConvertWebpQuality={s.ConvertWebpQuality}");
             sb.AppendLine($"LastConvertWebpLossless={(s.ConvertWebpLossless ? 1 : 0)}");
             sb.AppendLine($"LastConvertAddSuffix={s.ConvertAddSuffix}");
+            sb.AppendLine($"LastConvertOnExist={s.ConvertOnExist}");
             sb.AppendLine($"LastConvertDeleteInput={(s.ConvertDeleteInput ? 1 : 0)}");
             sb.AppendLine($"LastConvertSeqRename={(s.ConvertSequenceRename ? 1 : 0)}");
             // 工单 49：降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）

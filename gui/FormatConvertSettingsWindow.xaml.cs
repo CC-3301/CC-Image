@@ -21,6 +21,7 @@ public partial class FormatConvertSettingsWindow : Window
         Result.WebpQuality = current.WebpQuality;
         Result.WebpLossless = current.WebpLossless;
         Result.AddSuffix = current.AddSuffix;
+        Result.OnExist = current.OnExist;
         Result.DeleteInput = current.DeleteInput;
         Result.SequenceRename = current.SequenceRename;
         _jpgQuality = current.JpgQuality;
@@ -38,6 +39,8 @@ public partial class FormatConvertSettingsWindow : Window
         WebpLosslessBox.Items.Add("开");
         foreach (var label in SettingsStore.AddSuffixLabels)
             ConvertAddSuffixBox.Items.Add(label);
+        foreach (var label in SettingsStore.OnExistLabels)
+            ConvertOnExistBox.Items.Add(label);
         foreach (var label in SettingsStore.SwitchLabels)
         {
             ConvertDeleteInputBox.Items.Add(label);
@@ -52,6 +55,7 @@ public partial class FormatConvertSettingsWindow : Window
         WebpQualityInput.Text = current.WebpQuality.ToString();
         WebpLosslessBox.SelectedIndex = current.WebpLossless ? 1 : 0;
         ConvertAddSuffixBox.SelectedIndex = SettingsStore.AddSuffixIndexFrom(current.AddSuffix);
+        ConvertOnExistBox.SelectedIndex = SettingsStore.OnExistIndexFrom(current.OnExist);
         ConvertDeleteInputBox.SelectedIndex = SettingsStore.SwitchIndexFrom(current.DeleteInput);
         ConvertSequenceRenameBox.SelectedIndex = SettingsStore.SwitchIndexFrom(current.SequenceRename);
         ApplyState();
@@ -127,6 +131,7 @@ public partial class FormatConvertSettingsWindow : Window
         Result.WebpQuality = _webpQuality;
         Result.WebpLossless = WebpLosslessBox.SelectedIndex == 1;
         Result.AddSuffix = SettingsStore.AddSuffixTokenAt(ConvertAddSuffixBox.SelectedIndex);
+        Result.OnExist = SettingsStore.OnExistTokenAt(ConvertOnExistBox.SelectedIndex);
         Result.DeleteInput = SettingsStore.SwitchEnabledFromIndex(ConvertDeleteInputBox.SelectedIndex, false);
         Result.SequenceRename = SettingsStore.SwitchEnabledFromIndex(ConvertSequenceRenameBox.SelectedIndex, false);
         DialogResult = true;

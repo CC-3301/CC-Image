@@ -12,6 +12,7 @@ public class FormatConvertSettings
     public bool WebpLossless = false;
     // 文件处理：与主窗口「文件处理」栏（超分）互不共享，只在转换模式生效
     public string AddSuffix = SettingsStore.DefaultAddSuffixToken; // 四态 token，规则同超分
+    public string OnExist = SettingsStore.DefaultOnExistToken; // 输出已存在时：replace | skip | rename
     public bool DeleteInput = false;
     public bool SequenceRename = false;
 }
