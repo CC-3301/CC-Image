@@ -1,15 +1,15 @@
 Status: ready-for-agent
 
-# Spec：Image-Upscale —— 取消处理 / 格式转换 / 全局拖拽输入 / 批量输入与输入列表
+# Spec：Image-Upscale —— 取消处理 / 格式转换 / 全局拖拽输入 / 批量输入与输入列表 / 批量重命名
 
-> 权威版本：本文件（全局约定、测试与范围）+ `docs/spec/cancel.md`（取消处理）+ `docs/spec/format-conversion.md`（格式转换）+ `docs/spec/drag-drop.md`（全局拖拽输入）+ `docs/spec/input-list.md`（批量输入与输入列表）。
+> 权威版本：本文件（全局约定、测试与范围）+ `docs/spec/cancel.md`（取消处理）+ `docs/spec/format-conversion.md`（格式转换）+ `docs/spec/drag-drop.md`（全局拖拽输入）+ `docs/spec/input-list.md`（批量输入与输入列表）+ `docs/spec/batch-rename.md`（批量重命名）。
 > 跟踪面：本仓 GitHub Issues（`CC-3301/Image-Upscale`，见 `docs/agents/issue-tracker.md`）。
 > 本文件只记决定与约束；实现细节看代码与 KDoc，术语以仓库根 `GLOSSARY.md` 为准。
-> 相关决策：`docs/adr/0003-libjpeg-turbo-for-format-conversion.md`、`docs/adr/0004-engine-cancel-and-convert-only.md`、`docs/adr/0005-gui-input-list-sequential-engine-runs.md`。
+> 相关决策：`docs/adr/0003-libjpeg-turbo-for-format-conversion.md`、`docs/adr/0004-engine-cancel-and-convert-only.md`、`docs/adr/0005-gui-input-list-sequential-engine-runs.md`、`docs/adr/0006-batch-rename-independent-gui-tool.md`、`docs/adr/0007-recycle-bin-overwrite-for-batch-rename.md`。
 
 ## 文档结构
 
-故事编号 1–44 全局连续，是稳定锚点：新增故事在末尾追加，删除留空号、不重排。只读与当前改动相关的分册。
+故事编号 1–61 全局连续，是稳定锚点：新增故事在末尾追加，删除留空号、不重排。只读与当前改动相关的分册。
 
 | 文档 | 覆盖 | 故事 |
 |---|---|---|
@@ -17,6 +17,7 @@ Status: ready-for-agent
 | `docs/spec/format-conversion.md` | 格式转换：只转换不超分模式、设置窗口、目标格式与编码参数、产物命名、输出已存在时、清空输入文件、libjpeg-turbo | 8–26 |
 | `docs/spec/drag-drop.md` | 全局拖拽输入：窗口任意位置拖入、非文件内容不拦截 | 26–27 |
 | `docs/spec/input-list.md` | 批量输入与输入列表：输入列表、替换语义、非图片过滤、逐项执行与失败停止、拖拽悬停遮罩 | 28–44 |
+| `docs/spec/batch-rename.md` | 批量重命名：入口与窗口、文件列表与自研选择窗口、四页规则与模板、预览校验、用新名称覆盖文件、执行与撤销、特殊字符路径、持久化、悬停遮罩修复 | 45–61 |
 | 本文件 | 全局约定、Problem Statement、Solution、Testing Decisions、Out of Scope、Further Notes | — |
 | `docs/spec/image-upscale.md` | 既有应用功能规格（取消/格式转换/全局拖拽/批量输入之外的需求；故事编号与本文件编号独立） | — |
 
@@ -37,14 +38,14 @@ Status: ready-for-agent
 
 ### 界面布局
 
-- 主窗口左右两栏：左栏行序（自上而下）为 输入 / 模型 / 尺寸模式 / 降噪与输出 / 文件处理 / 格式转换 / 开始行 / 分隔条 / 日志；右栏为输入列表（固定宽约 260px、占满内容高度，左侧不画竖分隔线），规则见 `docs/spec/input-list.md`。
+- 主窗口左右两栏：左栏行序（自上而下）为 输入 / 模型 / 尺寸模式 / 降噪与输出 / 文件处理 / 格式转换与批量重命名（同一行左右等宽两栏）/ 开始行 / 分隔条 / 日志；右栏为输入列表（固定宽约 260px、占满内容高度，左侧不画竖分隔线），规则见 `docs/spec/input-list.md`。
 - 窗口默认宽 1200、默认高 734、最小宽 1000、最小高 644；最小宽度下左栏各栏不换行。
 - 界面不堆状态说明与提示文字：主窗口不显示「未勾选/已勾选」之类的说明，输入框不显示灰字占位提示，空输入列表不显示提示文字，设置窗口不显示元数据说明，复选框说明不进括号。
 - 所有界面改动须先出 HTML 预览给维护者确认，再落地代码；本次预览见 Further Notes。
 
 ### 设置持久化
 
-- 新增的界面设置（「只转换不超分」勾选状态、格式转换设置各项含文件处理各项）随现有设置存储持久化，重启后保留；默认值见格式转换分册。
+- 新增的界面设置（「只转换不超分」勾选状态、格式转换设置各项含文件处理各项、批量重命名窗口的页签与各页规则含模板与预设）随现有设置存储持久化，重启后保留；默认值见格式转换分册与批量重命名分册。
 - 取消勾选转换模式后各项设置保留不丢。
 
 ### 引擎与构建
@@ -64,6 +65,7 @@ Status: ready-for-agent
 | 只转换模式的输出、JPG/PNG/WebP 参数、`-conv` 命名四态、序列化重命名、删除输入、原地覆盖、失败汇总 | CLI 薄壳缝（`IU_ENGINE`） | 新增 pytest 模块，与现有 `test_naming`、`test_suffix_modes`、`test_delete_input`、`test_format_same` 同类 |
 | 取消契约：退出码 4、已完成文件保留、当前文件不写盘、无残留临时文件、下次运行复位 | DLL 直调缝（ctypes） | 在输出回调收到首个文件完成进度行时调用取消导出，再跑一次正常任务验证复位（沿用 `test_engine_dll` 方式） |
 | GUI 交互（新栏位与灰置、开始行顺序、取消按钮状态、设置窗口、拖拽、输入列表与批量逐项执行、清空输入文件、持久化） | 无自动化测试 | 预览稿确认 + 构建后人工验收 |
+| 批量重命名（入口、自研选择窗口、四页规则与模板、预览校验、执行与撤销、悬停遮罩与失活隐藏、持久化） | 无自动化测试 | 预览稿确认 + 构建后人工验收 |
 
 - **引擎行为回归细节**：
   - 纯转换：产物尺寸与原图一致、像素未被放大（小图无需模型也能跑）。
@@ -91,4 +93,5 @@ Status: ready-for-agent
 - UI 预览为临时文件，不随仓库保存。
 - 实施顺序建议：引擎取消契约 → 引擎只转换模式与 libjpeg-turbo → GUI 取消与布局 → 格式转换设置窗口与转换模式接线 → 清空输入文件与持久化 → 全局拖拽 → 双平台构建/测试/便携包验证与人工验收。
 - libjpeg-turbo 子模块需获取与接入，Windows 需完成引擎构建与便携打包验证；Linux 侧同步构建与回归。
+- 批量重命名：先修主窗口悬停遮罩失活隐藏，再分拆主窗口第 5 行与实现弹窗、自研选择窗口与四页规则；预览稿为临时文件。
 - 本规格确认后先落文档，再开始编码。
