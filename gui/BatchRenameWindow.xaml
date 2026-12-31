@@ -4,13 +4,14 @@
         Title="批量重命名" Width="880" Height="600" MinWidth="640" MinHeight="420"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize" ShowInTaskbar="False"
         AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" PreviewDragLeave="OnDragLeave"
-        Deactivated="OnDeactivated">
+        Deactivated="OnDeactivated" PreviewMouseDown="OnWindowPreviewMouseDown">
     <Window.Resources>
         <Style TargetType="Button">
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
         <Style TargetType="TextBox">
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Height" Value="26"/>
         </Style>
         <!-- 列头按钮：外观像表头，可点击切换排序 -->
         <Style x:Key="ColumnHeaderButton" TargetType="Button">
@@ -21,13 +22,65 @@
             <Setter Property="Height" Value="28"/>
             <Setter Property="FontWeight" Value="Normal"/>
         </Style>
+        <!-- 无外框文字按钮（序号页「添加到 →」） -->
+        <Style x:Key="LinkButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E5F1FB"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#CCE4F7"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#A0A0A0"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 预设下拉里的单项 -->
+        <Style x:Key="PresetItemButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="12,4"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E5F1FB"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <Grid Margin="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <!-- 规则页签与规则面板区（规则尚未实现，预留位置） -->
+            <!-- 规则页签与规则面板区 -->
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <!-- 底部复选框：重命名后清空文件列表、用新名称覆盖文件 -->
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -41,14 +94,108 @@
             <StackPanel Grid.Column="0" Orientation="Horizontal">
                 <Button x:Name="AddButton" Content="添加" Width="68" Height="28" Click="OnAdd"/>
                 <Button x:Name="ClearButton" Content="清空" Width="68" Height="28" Margin="8,0,0,0" Click="OnClear"/>
-                <Button x:Name="UndoButton" Content="撤销" Width="68" Height="28" Margin="8,0,0,0" IsEnabled="False"/>
+                <Button x:Name="UndoButton" Content="撤销" Width="68" Height="28" Margin="8,0,0,0" IsEnabled="False" Click="OnUndo"/>
             </StackPanel>
             <Button x:Name="ExecuteButton" Grid.Column="2" Content="执行重命名" MinWidth="96" Height="28"
                     IsEnabled="False" Click="OnExecute"/>
         </Grid>
 
-        <!-- 规则页签与规则面板预留区 -->
-        <Grid Grid.Row="1"/>
+        <!-- 规则页签与规则面板区 -->
+        <Grid Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#F7F7F7" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
+                    Padding="12,0,12,0">
+                <StackPanel x:Name="TabBar" Orientation="Horizontal"/>
+            </Border>
+            <Border Grid.Row="1" Background="White" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
+                    Padding="12,12,12,8">
+                <Grid x:Name="RulePanelsRoot" MinHeight="72">
+                    <!-- 替换页 -->
+                    <StackPanel x:Name="ReplacePanel">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="把" VerticalAlignment="Center" Width="40"/>
+                            <TextBox x:Name="ReplaceFindInput" Width="220" TextChanged="OnRuleChanged"/>
+                            <TextBlock Text="替换为" VerticalAlignment="Center" Margin="16,0,0,0" Width="48"/>
+                            <TextBox x:Name="ReplaceWithInput" Width="220" TextChanged="OnRuleChanged"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox x:Name="ReplaceRegexCheck" Content="使用正则表达式" VerticalAlignment="Center"
+                                      Click="OnRuleChanged"/>
+                            <CheckBox x:Name="ReplaceCaseCheck" Content="区分大小写" VerticalAlignment="Center"
+                                      Margin="16,0,0,0" Click="OnRuleChanged"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 序号页 -->
+                    <StackPanel x:Name="SeqPanel" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="模板" VerticalAlignment="Center" Width="40"/>
+                            <TextBox x:Name="SeqTemplateInput" Width="220" TextChanged="OnRuleChanged"/>
+                            <Button x:Name="SeqAddPresetButton" Content="添加到 →" Style="{StaticResource LinkButton}"
+                                    Margin="8,0,0,0" Click="OnAddPreset"/>
+                            <TextBlock Text="预设" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                            <Button x:Name="SeqPresetButton" Content="预设 ▾" Width="90" Height="28" Margin="8,0,0,0"
+                                    Click="OnTogglePresetPopup"/>
+                            <Popup x:Name="SeqPresetPopup" PlacementTarget="{Binding ElementName=SeqPresetButton}"
+                                   Placement="Bottom" StaysOpen="True">
+                                <Border Background="White" BorderBrush="#ADADAD" BorderThickness="1" MinWidth="170">
+                                    <StackPanel x:Name="SeqPresetList"/>
+                                </Border>
+                            </Popup>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="开始于" VerticalAlignment="Center" Width="40"/>
+                            <TextBox x:Name="SeqStartInput" Width="54" TextChanged="OnSeqStartChanged" LostFocus="OnSeqStartLostFocus"/>
+                            <TextBlock Text="增量" VerticalAlignment="Center" Margin="16,0,0,0" Width="32"/>
+                            <TextBox x:Name="SeqStepInput" Width="54" TextChanged="OnSeqStepChanged" LostFocus="OnSeqStepLostFocus"/>
+                            <TextBlock Text="位数" VerticalAlignment="Center" Margin="16,0,0,0" Width="32"/>
+                            <TextBox x:Name="SeqDigitsInput" Width="54" TextChanged="OnSeqDigitsChanged" LostFocus="OnSeqDigitsLostFocus"/>
+                            <CheckBox x:Name="SeqPadCheck" Content="不足位补齐" VerticalAlignment="Center"
+                                      Margin="16,0,0,0" Click="OnRuleChanged"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 添加页 -->
+                    <StackPanel x:Name="AddPanel" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="文件名前添加" VerticalAlignment="Center"/>
+                            <TextBox x:Name="AddPrefixInput" Width="190" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
+                            <TextBlock Text="文件名后添加" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                            <TextBox x:Name="AddSuffixInput" Width="190" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox x:Name="AddByPosCheck" Content="扩展添加：从文件名第" VerticalAlignment="Center"
+                                      Click="OnRuleChanged"/>
+                            <TextBox x:Name="AddPosInput" Width="54" Margin="6,0,6,0" TextChanged="OnAddPosChanged"
+                                     LostFocus="OnAddPosLostFocus"/>
+                            <TextBlock Text="个字符后插入" VerticalAlignment="Center"/>
+                            <TextBox x:Name="AddPosTextInput" Width="190" Margin="6,0,0,0" TextChanged="OnRuleChanged"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 删除页 -->
+                    <StackPanel x:Name="DelPanel" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="删除文件名中的" VerticalAlignment="Center"/>
+                            <TextBox x:Name="DelKeywordInput" Width="500" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox x:Name="DelByPosCheck" Content="扩展删除：从文件名第" VerticalAlignment="Center"
+                                      Click="OnRuleChanged"/>
+                            <TextBox x:Name="DelPosInput" Width="54" Margin="6,0,6,0" TextChanged="OnDelPosChanged"
+                                     LostFocus="OnDelPosLostFocus"/>
+                            <TextBlock Text="个字符起，共删除" VerticalAlignment="Center"/>
+                            <TextBox x:Name="DelCountInput" Width="54" Margin="6,0,6,0" TextChanged="OnDelCountChanged"
+                                     LostFocus="OnDelCountLostFocus"/>
+                            <TextBlock Text="个字符" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
 
         <!-- 文件列表：三列（名称 / 新名称 / 路径） -->
         <Grid Grid.Row="2">
@@ -56,7 +203,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <Grid Grid.Row="0" Background="#F2F2F2">
+            <Grid x:Name="HeaderBar" Grid.Row="0" Background="#F2F2F2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="180"/>
                     <ColumnDefinition Width="180"/>
@@ -81,6 +228,19 @@
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid Height="24">
+                                <Grid.Style>
+                                    <Style TargetType="Grid">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasError}" Value="True">
+                                                <Setter Property="Background" Value="#FDECEA"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Executed}" Value="True">
+                                                <Setter Property="Background" Value="#EEF7EE"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Grid.Style>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="180"/>
                                     <ColumnDefinition Width="180"/>
@@ -88,13 +248,24 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="{Binding Name}" Margin="10,0,6,0"
                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding Name}"/>
+                                           ToolTip="{Binding NameTip}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding NewName}" Margin="10,0,6,0"
                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding NewName}"/>
+                                           ToolTip="{Binding NewNameTip}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="Black"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasError}" Value="True">
+                                                    <Setter Property="Foreground" Value="#B71C1C"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <TextBlock Grid.Column="2" Text="{Binding Directory}" Margin="10,0,6,0"
                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding Directory}"/>
+                                           ToolTip="{Binding PathTip}"/>
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
@@ -105,14 +276,22 @@
             </Grid>
         </Grid>
 
-        <!-- 底部状态栏：信息类为灰底灰字 -->
-        <Border Grid.Row="3" Background="#E8E8E8" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0"
+        <!-- 底部复选框 -->
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
+            <CheckBox x:Name="ClearAfterCheck" Content="重命名后清空文件列表" VerticalAlignment="Center"
+                      Click="OnOptionChanged"/>
+            <CheckBox x:Name="OverwriteCheck" Content="用新名称覆盖文件" VerticalAlignment="Center"
+                      Margin="14,0,0,0" Click="OnOptionChanged"/>
+        </StackPanel>
+
+        <!-- 底部状态栏：信息类灰底灰字，成功类绿底绿字，失败与错误类红底红字 -->
+        <Border x:Name="StatusBar" Grid.Row="4" Background="#E8E8E8" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0"
                 Padding="10,5" Margin="0,8,0,0">
             <TextBlock x:Name="StatusText" Text="就绪" Foreground="#333333" FontSize="12"/>
         </Border>
 
         <!-- 拖拽悬停遮罩：文件拖到窗口上方未松手时覆盖整个内容区 -->
-        <Grid x:Name="DropOverlay" Grid.RowSpan="4" Background="#99000000"
+        <Grid x:Name="DropOverlay" Grid.RowSpan="5" Background="#99000000"
               Visibility="Collapsed" IsHitTestVisible="False">
             <TextBlock Text="松开以加入文件列表" Foreground="White" FontSize="20"
                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
