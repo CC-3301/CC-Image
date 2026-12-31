@@ -38,12 +38,18 @@ internal sealed class EngineOutputAdapter
             case "file_skipped":
                 return new EngineLineUpdate { LogLine = "跳过：" + Path.GetFileName(ev.Output.Trim()) };
             case "file_failed":
-                return new EngineLineUpdate { LogLine = "✘ 失败：" + ev.Path };
+                return new EngineLineUpdate { LogLine = FailureLogLine(ev) };
             default:
                 // error 事件：失败原因已由 stderr 错误行与退出码汇总呈现
                 return null;
         }
     }
+
+    // 逐文件失败：引擎识别过的四类失败码显示「✘ 失败：<路径>」，其余失败码原样显示引擎原始错误文本
+    private static string FailureLogLine(EngineEvent ev)
+        => ev.Code is "inference_failed" or "decode_failed" or "encode_failed" or "output_write_failed"
+            ? "✘ 失败：" + ev.Path
+            : ev.Message;
 
     // 引擎行回调的原始行（警告、明细、汇总）原样进日志
     public EngineLineUpdate OnLine(string line) => new EngineLineUpdate { LogLine = line };

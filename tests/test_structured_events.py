@@ -90,7 +90,10 @@ def test_decode_failure_event_has_code(workdir):
          "--models-dir", MODELS])
     assert rc == 3
     assert [e["kind"] for e in events] == ["file_failed", "progress", "task_done"]
-    assert events[0] == {"kind": "file_failed", "code": "decode_failed", "path": str(inp)}
+    assert events[0] == {
+        "kind": "file_failed", "code": "decode_failed", "path": str(inp),
+        "message": f"decode image failed: {inp}",
+    }
     assert events[1] == {"kind": "progress", "done": 1, "total": 1}
     # 失败行由事件承载；失败汇总行照旧经行回调输出
     assert not any("decode image failed" in l for l in err_lines)
@@ -111,7 +114,8 @@ def test_model_load_failure_event_has_code(workdir):
         ["-i", inp, "-m", "full", "-s", "2", "-f", "png", "-g", "-1", "--models-dir", md])
     assert rc == 2
     assert [e for e in events if e["kind"] == "file_failed"] == [
-        {"kind": "file_failed", "code": "model_load_failed", "path": str(inp)}]
+        {"kind": "file_failed", "code": "model_load_failed", "path": str(inp),
+         "message": f"model load failed: {inp}"}]
     assert any(e["kind"] == "task_done" for e in events)
 
 

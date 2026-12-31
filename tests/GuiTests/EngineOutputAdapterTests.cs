@@ -75,7 +75,49 @@ public class EngineOutputAdapterTests
         Assert.Equal("跳过：b.png",
             adapter.OnEvent(new EngineEvent { Kind = "file_skipped", Output = @"C:\out\b.png" }).LogLine);
         Assert.Equal(@"✘ 失败：C:\in\c.png",
-            adapter.OnEvent(new EngineEvent { Kind = "file_failed", Path = @"C:\in\c.png" }).LogLine);
+            adapter.OnEvent(new EngineEvent
+            {
+                Kind = "file_failed", Code = "decode_failed", Path = @"C:\in\c.png",
+                Message = @"decode image failed: C:\in\c.png",
+            }).LogLine);
+    }
+
+    [Theory]
+    [InlineData("inference_failed")]
+    [InlineData("decode_failed")]
+    [InlineData("encode_failed")]
+    [InlineData("output_write_failed")]
+    public void 已知四类失败码显示失败路径(string code)
+    {
+        var adapter = new EngineOutputAdapter();
+
+        var update = adapter.OnEvent(new EngineEvent
+        {
+            Kind = "file_failed", Code = code, Path = @"C:\in\c.png",
+            Message = @"cannot write output: C:\in\c.png",
+        });
+
+        Assert.Equal(@"✘ 失败：C:\in\c.png", update.LogLine);
+        Assert.Null(update.ProgressValue);
+    }
+
+    [Theory]
+    [InlineData("input_open_failed", @"cannot open input: C:\in\c.png")]
+    [InlineData("input_read_failed", @"cannot read input: C:\in\c.png")]
+    [InlineData("out_of_memory", @"out of memory: C:\in\c.png")]
+    [InlineData("model_load_failed", @"model load failed: C:\in\c.png")]
+    [InlineData("resize_failed", @"resize failed: C:\in\c.png")]
+    public void 其余失败码原样显示引擎原始错误文本(string code, string message)
+    {
+        var adapter = new EngineOutputAdapter();
+
+        var update = adapter.OnEvent(new EngineEvent
+        {
+            Kind = "file_failed", Code = code, Path = @"C:\in\c.png", Message = message,
+        });
+
+        Assert.Equal(message, update.LogLine);
+        Assert.Null(update.ProgressValue);
     }
 
     [Theory]
@@ -104,6 +146,13 @@ public class EngineOutputAdapterTests
         var fileDone = EngineEvent.FromJson("{\"kind\":\"file_done\",\"input\":\"in.png\",\"output\":\"out.png\"}");
         Assert.Equal("in.png", fileDone.Input);
         Assert.Equal("out.png", fileDone.Output);
+
+        var fileFailed = EngineEvent.FromJson(
+            "{\"kind\":\"file_failed\",\"code\":\"decode_failed\",\"path\":\"in.png\",\"message\":\"decode image failed: in.png\"}");
+        Assert.Equal("file_failed", fileFailed.Kind);
+        Assert.Equal("decode_failed", fileFailed.Code);
+        Assert.Equal("in.png", fileFailed.Path);
+        Assert.Equal("decode image failed: in.png", fileFailed.Message);
     }
 
     [Fact]
