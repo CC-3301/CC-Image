@@ -150,16 +150,29 @@
             </StackPanel>
         </GroupBox>
 
-        <!-- 格式转换：勾选「只转换不超分」后模型、尺寸模式、降噪与输出四组与文件处理栏灰置；
-             转换的文件处理在设置窗口里单独配置；不设下拉、不显示状态说明文字 -->
-        <GroupBox Grid.Row="5" Header="格式转换" Padding="8" Margin="0,0,0,8">
-            <StackPanel Orientation="Horizontal">
-                <CheckBox x:Name="ConvertOnlyCheck" Content="只转换不超分"
-                          VerticalAlignment="Center" Checked="OnConvertOnlyChanged" Unchecked="OnConvertOnlyChanged"/>
-                <Button x:Name="ConvertSettingsButton" Content="设置" Margin="8,0,0,0"
-                        Width="96" Height="30" FontSize="13" Click="OnConvertSettings"/>
-            </StackPanel>
-        </GroupBox>
+        <!-- 第 5 行左右等宽两栏：左栏格式转换（勾选「只转换不超分」后模型、尺寸模式、降噪与输出四组与文件处理栏灰置；
+             转换的文件处理在设置窗口里单独配置；不设下拉、不显示状态说明文字），右栏批量重命名入口 -->
+        <Grid Grid.Row="5" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <GroupBox Grid.Column="0" Header="格式转换" Padding="8">
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox x:Name="ConvertOnlyCheck" Content="只转换不超分"
+                              VerticalAlignment="Center" Checked="OnConvertOnlyChanged" Unchecked="OnConvertOnlyChanged"/>
+                    <Button x:Name="ConvertSettingsButton" Content="设置" Margin="8,0,0,0"
+                            Width="96" Height="30" FontSize="13" Click="OnConvertSettings"/>
+                </StackPanel>
+            </GroupBox>
+            <GroupBox Grid.Column="2" Header="批量重命名" Padding="8">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="BatchRenameButton" Content="打开"
+                            Width="96" Height="30" FontSize="13" Click="OnOpenBatchRename"/>
+                </StackPanel>
+            </GroupBox>
+        </Grid>
 
         <!-- 开始（下 margin 2 + 分隔条行 6px = 与上方栏 bottom margin 8 等宽） -->
         <StackPanel Grid.Row="6" Orientation="Horizontal" Margin="0,0,0,2">

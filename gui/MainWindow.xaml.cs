@@ -749,6 +749,13 @@ public partial class MainWindow : Window
         }
     }
 
+    // 「打开」：弹出模态批量重命名窗口；主窗口任务运行中也可打开，后台任务照常执行
+    private void OnOpenBatchRename(object sender, RoutedEventArgs e)
+    {
+        var dlg = new BatchRenameWindow { Owner = this };
+        dlg.ShowDialog();
+    }
+
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
     private void OnCancel(object sender, RoutedEventArgs e)
     {
