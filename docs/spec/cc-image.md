@@ -1,6 +1,6 @@
 Status: ready-for-agent
 
-# Image-Upscale —— 图像超分工具
+# CC-Image —— 既有应用功能规格
 
 > 术语遵循根目录 `GLOSSARY.md`；推理栈决策见 `docs/adr/0001-ncnn-vulkan-inference-engine.md`。
 > 行为参照物：waifu2x-caffe（已停更，RTX 50 系无法运行）。

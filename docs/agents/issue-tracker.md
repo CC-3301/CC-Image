@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues for this repo live as GitHub issues in `CC-3301/Image-Upscale`. Use the `gh` CLI for all operations. Specs and ADRs live in `docs/SPEC.md` + `docs/spec/` and `docs/adr/`. 迁移前的本地工单在 `.scratch/image-upscale/issues/` 保留为只读归档，新工单一律走 GitHub。
+Issues for this repo live as GitHub issues in `CC-3301/CC-Image`. Use the `gh` CLI for all operations. Specs and ADRs live in `docs/SPEC.md` + `docs/spec/` and `docs/adr/`. 迁移前的本地工单在 `.scratch/image-upscale/issues/` 保留为只读归档，新工单一律走 GitHub。
 
 ## Conventions
 

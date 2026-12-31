@@ -1,4 +1,4 @@
-# Image Upscale
+# CC-Image
 
 本地图像超分辨率工具（GUI + CLI 同核），定位为 waifu2x-caffe 的现代继任者：不绑死 CUDA 版本，在 RTX 50 系等新显卡上可正常运行。
 

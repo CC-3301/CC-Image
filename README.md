@@ -1,4 +1,4 @@
-# Image-Upscale
+# CC-Image
 
 本地图像超分辨率工具，waifu2x-caffe 的现代继任者：推理基于 ncnn + Vulkan，Nvidia/AMD/Intel 显卡通用并有 CPU 兜底。**本项目全程由 AI 开发。**
 
@@ -12,14 +12,14 @@
 git submodule update --init --recursive
 
 # 引擎（ncnn + Vulkan + CPU）→ bld\iu_engine.dll
-# （另有测试缝薄壳 bld\image-upscale.exe，仅自动化测试用，不随发布分发）
+# （另有测试缝薄壳 bld\cc-image.exe，仅自动化测试用，不随发布分发）
 scripts\engine-build.bat
 
-# GUI（WPF，.NET 8）→ ImageUpscale.exe
-dotnet build gui\ImageUpscaleGui.csproj -c Release
+# GUI（WPF，.NET 8）→ CC-Image.exe
+dotnet build gui\CcImageGui.csproj -c Release
 
 # GUI 测试（纯 C# 模块与引擎调用适配器缝，不依赖 WPF）
-dotnet test tests\GuiTests\ImageUpscaleGui.Tests.csproj -c Release
+dotnet test tests\GuiTests\CcImageGui.Tests.csproj -c Release
 
 # 一键打包 portable zip（引擎融合进单文件，输出 dist\vX.Y.Z\）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version vX.Y.Z
@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version vX.Y.Z
 
 ## 构建（Linux）
 
-图形界面是 WPF，仅 Windows 提供；Linux 只构建引擎命令行与测试缝（`bld/image-upscale`、`bld/libiu_engine.so`）。
+图形界面是 WPF，仅 Windows 提供；Linux 只构建引擎命令行与测试缝（`bld/cc-image`、`bld/libiu_engine.so`）。
 
 前置：C++17 编译器、CMake ≥ 3.16、Ninja、Vulkan 开发包（如 Debian/Ubuntu 的 `libvulkan-dev`）与 Vulkan 驱动；测试另需 Python 3 与 `pytest` / `Pillow` / `numpy`。
 
@@ -37,7 +37,7 @@ git submodule update --init --recursive
 # 引擎（ncnn + Vulkan + CPU）
 scripts/engine-build.sh
 
-# 测试（默认取 bld/image-upscale，可用 IU_ENGINE 覆盖）
+# 测试（默认取 bld/cc-image，可用 IU_ENGINE 覆盖）
 python3 -m pytest tests -q
 ```
 
@@ -91,7 +91,7 @@ Real-CUGAN pro 系权重额外加一行 `pro yes`（需官方 [0.15,0.85] 仿射
 
 ## 使用
 
-解压后运行 `ImageUpscale.exe`：
+解压后运行 `CC-Image.exe`：
 
 - 输入支持拖入或浏览文件/文件夹（文件夹为递归批处理，仅顶层重命名，内部结构原样镜像）
 - 模型下拉首项「无（仅插值缩放）」：不加载模型、按尺寸模式直接插值缩放（放大/缩小都用「降采样方式」滤镜），产物模型位写 `Resize`（如 `A-(Resize)-1600x`），降噪固定「无」

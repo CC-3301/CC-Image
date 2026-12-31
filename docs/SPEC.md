@@ -1,9 +1,9 @@
 Status: ready-for-agent
 
-# Spec：Image-Upscale —— 取消处理 / 格式转换 / 全局拖拽输入 / 批量输入与输入列表 / 批量重命名
+# Spec：CC-Image —— 取消处理 / 格式转换 / 全局拖拽输入 / 批量输入与输入列表 / 批量重命名
 
 > 权威版本：本文件（全局约定、测试与范围）+ `docs/spec/cancel.md`（取消处理）+ `docs/spec/format-conversion.md`（格式转换）+ `docs/spec/drag-drop.md`（全局拖拽输入）+ `docs/spec/input-list.md`（批量输入与输入列表）+ `docs/spec/batch-rename.md`（批量重命名）。
-> 跟踪面：本仓 GitHub Issues（`CC-3301/Image-Upscale`，见 `docs/agents/issue-tracker.md`）。
+> 跟踪面：本仓 GitHub Issues（`CC-3301/CC-Image`，见 `docs/agents/issue-tracker.md`）。
 > 本文件只记决定与约束；实现细节看代码与 KDoc，术语以仓库根 `GLOSSARY.md` 为准。
 > 相关决策：`docs/adr/0003-libjpeg-turbo-for-format-conversion.md`、`docs/adr/0004-engine-cancel-and-convert-only.md`、`docs/adr/0005-gui-input-list-sequential-engine-runs.md`、`docs/adr/0006-batch-rename-in-main-window.md`、`docs/adr/0007-recycle-bin-overwrite-for-batch-rename.md`。
 
@@ -19,7 +19,7 @@ Status: ready-for-agent
 | `docs/spec/input-list.md` | 批量输入与输入列表：输入列表、替换与追加语义、非图片跳过、逐项执行与失败停止、拖拽悬停遮罩 | 28–44 |
 | `docs/spec/batch-rename.md` | 批量重命名：右栏布局、共享输入列表与系统选择框、五页规则与模板（含整体大小写与扩展名）、数字微调、新名称预览与校验、用新名称覆盖文件、执行与撤销、完成提示音、特殊字符路径、持久化、与超分 / 转换互斥 | 45–69 |
 | 本文件 | 全局约定、Problem Statement、Solution、Testing Decisions、Out of Scope、Further Notes | — |
-| `docs/spec/image-upscale.md` | 既有应用功能规格（取消/格式转换/全局拖拽/批量输入之外的需求；故事编号与本文件编号独立） | — |
+| `docs/spec/cc-image.md` | 既有应用功能规格（取消/格式转换/全局拖拽/批量输入之外的需求；故事编号与本文件编号独立） | — |
 
 ## Problem Statement
 
