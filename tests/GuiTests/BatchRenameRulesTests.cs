@@ -11,7 +11,7 @@ public class BatchRenameRulesTests
 {
     // 不存在的目录：避免磁盘上真实同名文件干扰撞名判定
     private static readonly string GhostDir =
-        Path.Combine(Path.GetTempPath(), "iu-gui-tests-" + System.Guid.NewGuid().ToString("N"));
+        Path.Combine(Path.GetTempPath(), "ci-gui-tests-" + System.Guid.NewGuid().ToString("N"));
 
     private static BatchRenameInput Row(string name, string dir = null, bool isFolder = false)
         => new() { Name = name, Directory = dir ?? GhostDir, IsFolder = isFolder };
@@ -231,7 +231,7 @@ public class BatchRenameRulesTests
     [Fact]
     public void 磁盘上目标已存在时未开覆盖判目标已存在()
     {
-        var dir = Directory.CreateTempSubdirectory("iu-gui-tests-").FullName;
+        var dir = Directory.CreateTempSubdirectory("ci-gui-tests-").FullName;
         try
         {
             File.WriteAllText(Path.Combine(dir, "target.png"), "x");
@@ -516,7 +516,7 @@ public class BatchRenameRulesTests
     [Fact]
     public void 文件夹改名走目录改名并可撤销()
     {
-        var root = Path.Combine(Path.GetTempPath(), "iu-br-folder-" + System.Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ci-br-folder-" + System.Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "old_folder"));
         try
         {
@@ -549,7 +549,7 @@ public class BatchRenameRulesTests
     [Fact]
     public void 文件夹仅大小写改名走绕道并可撤销()
     {
-        var root = Path.Combine(Path.GetTempPath(), "iu-br-folder-case-" + System.Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ci-br-folder-case-" + System.Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "CaseDir"));
         try
         {

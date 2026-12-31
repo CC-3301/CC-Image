@@ -6,7 +6,7 @@
 #include <string>
 #include <algorithm>
 
-#include "iu_path.h"
+#include "ci_path.h"
 
 #if _WIN32
 #include <windows.h>
@@ -53,7 +53,7 @@ static bool path_is_directory(const path_t& path)
 {
     // POSIX 文件 API 只接受窄字符，统一转 UTF-8 后再交给 std::filesystem
     std::error_code ec;
-    return std::filesystem::is_directory(std::filesystem::u8path(iu_utf8_encode(path)), ec);
+    return std::filesystem::is_directory(std::filesystem::u8path(ci_utf8_encode(path)), ec);
 }
 
 static int list_directory(const path_t& dirpath, std::vector<path_t>& imagepaths)
@@ -61,7 +61,7 @@ static int list_directory(const path_t& dirpath, std::vector<path_t>& imagepaths
     imagepaths.clear();
 
     std::error_code ec;
-    std::filesystem::directory_iterator it(std::filesystem::u8path(iu_utf8_encode(dirpath)), ec);
+    std::filesystem::directory_iterator it(std::filesystem::u8path(ci_utf8_encode(dirpath)), ec);
     if (ec)
     {
         // 同上：不绕过引擎回调直接打印
@@ -74,7 +74,7 @@ static int list_directory(const path_t& dirpath, std::vector<path_t>& imagepaths
         if (!ent.is_regular_file(type_ec) && !ent.is_symlink(type_ec))
             continue;
 
-        imagepaths.push_back(iu_utf8_decode(ent.path().filename().u8string()));
+        imagepaths.push_back(ci_utf8_decode(ent.path().filename().u8string()));
     }
 
     std::sort(imagepaths.begin(), imagepaths.end());
@@ -137,13 +137,13 @@ static path_t get_executable_directory()
     if (slash)
         slash[1] = '\0';
 
-    return iu_utf8_decode(filepath);
+    return ci_utf8_decode(filepath);
 }
 #endif
 
 static bool filepath_is_readable(const path_t& path)
 {
-    FILE* fp = iu_fopen(path, "rb");
+    FILE* fp = ci_fopen(path, "rb");
     if (!fp)
         return false;
 

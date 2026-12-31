@@ -15,7 +15,7 @@
 #include "gpu.h"
 #include "layer.h"
 
-namespace iu {
+namespace ci {
 
 // 模型后端共用配置字段（IEngine::configure 填充）
 struct BackendConfig
@@ -1108,6 +1108,6 @@ int skeleton_cpu(
     return 0;
 }
 
-} // namespace iu
+} // namespace ci
 
 #endif // MODEL_SKELETON_H

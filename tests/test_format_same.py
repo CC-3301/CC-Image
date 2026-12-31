@@ -1,4 +1,4 @@
-"""工单 71：输出格式「与输入格式相同」（`-f same`）
+"""输出格式「与输入格式相同」（`-f same`）
 
 口径（维护者 2026-09-20 定）：产物**扩展名保留输入的拼写**（`.jpeg` 就写 `.jpeg`，`.PNG` 就写 `.PNG`），
 编码器按格式归一（jpeg/jpg → JPEG 编码）；文件夹输入时逐文件跟随自己的格式。
@@ -89,7 +89,7 @@ def test_same_folder_keeps_each_files_format(workdir):
 def test_same_folder_allows_same_stem_different_extension(workdir):
     """文件夹 + `-f same` + 同 stem 不同扩展名：产物扩展名不同 → **不撞车**，两个都能跑完
 
-    对比：同一目录配 `-f jpg` 会被跑前守卫拒绝（工单 70，见 test_naming.py 的同名用例）。
+    对比：同一目录配 `-f jpg` 会被跑前守卫拒绝（见 test_naming.py 的同名用例）。
     """
     folder = workdir / "same-stem"
     folder.mkdir()

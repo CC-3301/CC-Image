@@ -1,6 +1,6 @@
 namespace CcImageGui;
 
-// 真实引擎适配器：转发到进程内 iu_engine.dll 的静态导入面（EngineClient）
+// 真实引擎适配器：转发到进程内 ci_engine.dll 的静态导入面（EngineClient）
 internal sealed class EngineDllAdapter : IEngineAdapter
 {
     public static readonly EngineDllAdapter Instance = new();

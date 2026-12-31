@@ -64,7 +64,7 @@ Status: ready-for-agent
 
 | 要验证的行为 | 接缝 | 方式 |
 |---|---|---|
-| 只转换模式的输出、JPG/PNG/WebP 参数、`-conv` 命名四态、序列化重命名、删除输入、原地覆盖、失败汇总 | CLI 薄壳缝（`IU_ENGINE`） | 新增 pytest 模块，与现有 `test_naming`、`test_suffix_modes`、`test_delete_input`、`test_format_same` 同类 |
+| 只转换模式的输出、JPG/PNG/WebP 参数、`-conv` 命名四态、序列化重命名、删除输入、原地覆盖、失败汇总 | CLI 薄壳缝（`CI_ENGINE`） | 新增 pytest 模块，与现有 `test_naming`、`test_suffix_modes`、`test_delete_input`、`test_format_same` 同类 |
 | 取消契约：退出码 4、已完成文件保留、当前文件不写盘、无残留临时文件、下次运行复位 | DLL 直调缝（ctypes） | 在输出回调收到首个文件完成进度行时调用取消导出，再跑一次正常任务验证复位（沿用 `test_engine_dll` 方式） |
 | GUI 交互（三栏布局与新栏位、灰置与互斥、开始行顺序、取消按钮状态、设置窗口、拖拽、输入列表与批量逐项执行、非图片跳过日志、清空输入文件、持久化） | 无自动化测试 | 预览稿确认 + 构建后人工验收 |
 | 批量重命名（右栏布局、添加 ▾ 与系统选择框、五页规则与模板、数字微调、新名称预览与校验、执行与撤销、完成提示音、特殊字符路径、持久化） | 无自动化测试 | 预览稿确认 + 构建后人工验收 |

@@ -1,6 +1,6 @@
-"""参数解析与校验：经 iu_plan_run 只读查询面断言计划、错误行与稳定错误码（不加载模型权重、不探测 GPU）
+"""参数解析与校验：经 ci_plan_run 只读查询面断言计划、错误行与稳定错误码（不加载模型权重、不探测 GPU）
 
-iu_plan_run 与 iu_run 共用同一份解析、校验与计划（含读取模型清单），只是不进入执行编排；
+ci_plan_run 与 ci_run 共用同一份解析、校验与计划（含读取模型清单），只是不进入执行编排；
 参数错误同时给出错误行（err 回调）与稳定错误码（事件回调）；
 每个用例只写一份最小 manifest.conf，模型目录指向空目录即可。
 """
@@ -13,7 +13,7 @@ import pytest
 
 from conftest import ENGINE_LIB, REPO
 
-DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
+DLL = Path(os.environ.get("CI_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
 
 needs_dll = pytest.mark.skipif(not DLL.exists(), reason="engine library not built")
 
@@ -21,11 +21,11 @@ LINE_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
 
 
 def plan(args):
-    """直调 iu_plan_run；返回 (退出码, stdout 行列表, stderr 行列表, 事件列表)。"""
+    """直调 ci_plan_run；返回 (退出码, stdout 行列表, stderr 行列表, 事件列表)。"""
     lib = ctypes.CDLL(str(DLL))
-    lib.iu_plan_run.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
+    lib.ci_plan_run.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
                                 LINE_CB, LINE_CB, LINE_CB, ctypes.c_void_p]
-    lib.iu_plan_run.restype = ctypes.c_int
+    lib.ci_plan_run.restype = ctypes.c_int
     out_lines, err_lines, events = [], [], []
 
     def on_event(line, _user):
@@ -41,7 +41,7 @@ def plan(args):
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
     argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
-    rc = lib.iu_plan_run(len(argv), argv, cb_out, cb_err, cb_ev, None)
+    rc = lib.ci_plan_run(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, out_lines, err_lines, events
 
 

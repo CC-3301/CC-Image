@@ -53,10 +53,10 @@ protected:
 
 public:
     // 共用配置（noise / scale / tilesize / prepadding / syncgap / pro）
-    iu::BackendConfig cfg;
+    ci::BackendConfig cfg;
 
 private:
-    iu::CpuSkeletonConfig make_cpu_skeleton_config() const;
+    ci::CpuSkeletonConfig make_cpu_skeleton_config() const;
 
     ncnn::VulkanDevice* vkdev;
     ncnn::Net net;

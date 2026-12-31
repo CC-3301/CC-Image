@@ -1,4 +1,4 @@
-"""工单 03：全部打包模型 + 降噪档位映射"""
+"""全部打包模型 + 降噪档位映射"""
 import ctypes
 import json
 import os
@@ -76,7 +76,7 @@ def test_scale_validation_per_model(workdir):
 
 @needs_engine
 def test_denoise_naming_none_writes_n0_segment(workdir):
-    """工单 39：无降噪也写 -n0，便于一眼确认降噪档位"""
+    """无降噪也写 -n0，便于一眼确认降噪档位"""
     inp = workdir / "in.png"
     make_png(inp)
     p = run_engine(["-i", inp, "-m", "waifu2x_cunet", "-f", "png", "-g", "-1"])
@@ -85,7 +85,7 @@ def test_denoise_naming_none_writes_n0_segment(workdir):
     assert not (workdir / "in-(waifu2x_cunet)-2.0x.png").exists()
 
 
-# ---- 工单 16 缺陷修复：models/manifest.conf 按引擎自身位置解析，不再强依赖 CWD ----
+# ---- 缺陷修复：models/manifest.conf 按引擎自身位置解析，不再强依赖 CWD ----
 
 @needs_engine
 def test_models_resolved_relative_to_engine_exe(tmp_path, workdir):
@@ -139,7 +139,7 @@ def test_explicit_models_dir_wins(tmp_path, workdir):
     assert "cannot read models/manifest.conf" not in p.stderr, p.stderr
 
 
-# ---- 工单 46/47 回归：权重损坏要报失败；Real-ESRGAN 不得刷调试输出 ----
+# ---- 回归：权重损坏要报失败；Real-ESRGAN 不得刷调试输出 ----
 
 MODEL_BIN = MODELS_DIR / "waifu2x_upconv_7_art" / "noise0_scale2.0x_model.bin"
 MODEL_PARAM = MODEL_BIN.with_suffix(".param")
@@ -150,7 +150,7 @@ needs_model = pytest.mark.skipif(not MODEL_BIN.exists(), reason="模型未下载
 @needs_model
 @pytest.mark.parametrize("corrupt", ["param-garbage", "bin-truncated"])
 def test_corrupt_weight_file_is_inference_error(tmp_path, workdir, corrupt):
-    """工单 46：权重损坏必须报失败（退出码 2），不能报成功。
+    """权重损坏必须报失败（退出码 2），不能报成功。
 
     早期 load() 丢弃 net.load_param/load_model 的返回值 → 坏模型照样返回 0，
     GUI 显示“完成”、退出码 0，用户只能靠肉眼发现坏图。
@@ -179,7 +179,7 @@ def test_corrupt_weight_file_is_inference_error(tmp_path, workdir, corrupt):
     assert "model load failed" in p.stderr, p.stderr
 
 
-# ---- 工单 48：模型侧的日志出口必须经 iu_run 登记的 sink 到宿主 ----
+# ---- 模型侧的日志出口必须经 ci_run 登记的 sink 到宿主 ----
 @needs_engine
 @pytest.mark.parametrize("arch,denoise_token,param_name", [
     ("waifu2x", "0", "noise0_scale2.0x_model.param"),          # waifu2x.cpp 的 _wfopen 失败点
@@ -190,9 +190,9 @@ def test_model_open_failure_reaches_log_sink(workdir, arch, denoise_token, param
     """模型打不开权重时的提示必须到宿主可见的输出（不是直写 stderr 的宽字符 fprintf）。
 
     三个模型 TU 原先各自 fwprintf(stderr, "_wfopen %ls failed")：GUI 无控制台看不到，
-    宽字符路径还会乱码。现统一走 iu_log.h 的 sink（iu_run 登记宿主回调）。
-    本用例按架构各覆盖一处 _wfopen 失败点：sink 登记被改坏（如 iu_run 不再调
-    iu_set_log_sink）时三档一起红，不会静默全绿。
+    宽字符路径还会乱码。现统一走 ci_log.h 的 sink（ci_run 登记宿主回调）。
+    本用例按架构各覆盖一处 _wfopen 失败点：sink 登记被改坏（如 ci_run 不再调
+    ci_set_log_sink）时三档一起红，不会静默全绿。
     """
     inp = workdir / "in.png"
     make_png(inp, size=(48, 32))
@@ -215,7 +215,7 @@ def test_model_open_failure_reaches_log_sink(workdir, arch, denoise_token, param
 
 @needs_engine
 def test_verbose_reports_resolved_model_variant(workdir):
-    """工单 06：verbose 要给出「解析档位 → 模型变体文件」的落点（原先只输出档位数字）"""
+    """verbose 要给出「解析档位 → 模型变体文件」的落点（原先只输出档位数字）"""
     inp = workdir / "in.png"
     make_png(inp, size=(48, 32))
     p = run_engine(["-i", inp, "-m", "waifu2x_cunet", "--denoise", "mid", "-f", "png", "-g", "-1", "-v"])
@@ -227,7 +227,7 @@ def test_verbose_reports_resolved_model_variant(workdir):
 
 @needs_engine
 def test_engine_relative_models_wins_over_cwd(tmp_path, workdir):
-    """工单 16：定位顺序为 exe 目录 > exe 上级 > CWD。
+    """定位顺序为 exe 目录 > exe 上级 > CWD。
 
     构造：exe 上一级（tmp/models）放一张含 ghost 的清单，CWD（tmp/cwd/models）放真实清单。
     `-m ghost` 若解析到 exe 侧 → 模型文件缺失 → EXIT_INFER(2)；
@@ -265,7 +265,7 @@ def test_engine_relative_models_wins_over_cwd(tmp_path, workdir):
 @needs_engine
 @needs_model
 def test_realesrgan_cpu_path_has_no_debug_output(workdir):
-    """工单 47：CPU 路径不得向 stderr 打 [DBG] 调试行或逐图块百分比。
+    """CPU 路径不得向 stderr 打 [DBG] 调试行或逐图块百分比。
 
     GUI 把无法识别的 stderr 行原样写进日志面板 → 用户日志被英文调试行刷屏；
     进度只应走已文档化的 stdout `progress d/t`。
@@ -282,22 +282,22 @@ def test_realesrgan_cpu_path_has_no_debug_output(workdir):
 # ---- 模型清单的降噪档位与 AUTO 资格 ----
 
 LIST_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
-DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
+DLL = Path(os.environ.get("CI_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
 needs_dll = pytest.mark.skipif(not DLL.exists(), reason="engine library not built")
 
 
 def _list_models(models_dir):
-    """直调引擎只读查询面 iu_list_models；返回 {模型 id: JSON 字典}。"""
+    """直调引擎只读查询面 ci_list_models；返回 {模型 id: JSON 字典}。"""
     lib = ctypes.CDLL(str(DLL))
-    lib.iu_list_models.argtypes = [ctypes.c_wchar_p, LIST_CB, ctypes.c_void_p]
-    lib.iu_list_models.restype = ctypes.c_int
+    lib.ci_list_models.argtypes = [ctypes.c_wchar_p, LIST_CB, ctypes.c_void_p]
+    lib.ci_list_models.restype = ctypes.c_int
     lines = []
 
     def on_line(line, _user):
         lines.append(line.decode("utf-8", "replace"))
 
     cb = LIST_CB(on_line)
-    assert lib.iu_list_models(str(models_dir), cb, None) == 0
+    assert lib.ci_list_models(str(models_dir), cb, None) == 0
     return {m["id"]: m for m in (json.loads(line) for line in lines if line.strip())}
 
 

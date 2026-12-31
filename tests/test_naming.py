@@ -88,7 +88,7 @@ def test_progress_lines_on_stdout(workdir):
     assert "done" in p.stdout
 
 
-# ---- 工单 50/68：关闭后缀段（--no-rename）—— 工单 68 起对文件与文件夹输入都生效 ----
+# ---- 关闭后缀段（--no-rename）—— 对文件与文件夹输入都生效 ----
 
 @needs_engine
 @pytest.mark.parametrize("flag", [("--no-rename",), ("--suffix", "none")], ids=["no-rename", "suffix-none"])
@@ -106,7 +106,7 @@ def test_no_rename_file_input_uses_original_name(workdir, flag):
     assert (folder / "A.jpg").exists()
     # 目录内只有源图与产物：没有带 -(模型名)-nN-<倍率> 段的第二个产物
     assert sorted(x.name for x in folder.iterdir()) == ["A.jpg", "A.png"]
-    # 异格式产物落到新文件：源图字节不变（工单 58 只改了同格式这一条）
+    # 异格式产物落到新文件：源图字节不变（原地覆盖只针对同格式）
     assert inp.read_bytes() == before
 
 
@@ -146,7 +146,7 @@ def test_no_rename_direct_resize_omits_resize_segment(workdir):
     assert Image.open(folder / "A.jpg").size == (32, 32)
 
 
-# ---- 工单 58：关后缀段 + 输出格式与输入相同 → 原地覆盖源文件 ----
+# ---- 关后缀段 + 输出格式与输入相同 → 原地覆盖源文件 ----
 
 def _reference_product(workdir, src, args=()):
     """同源图带后缀段跑一次 → 参考产物（断言原地覆盖的「内容是超分结果」时作对比基准）
@@ -195,7 +195,7 @@ def _assert_in_place_product(inp, ref, size):
 
 @needs_engine
 def test_no_rename_same_output_format_overwrites_source_in_place(workdir):
-    """关后缀段 + 输出格式与输入相同（工单 58）：目标路径即输入路径 → 原地覆盖源文件
+    """关后缀段 + 输出格式与输入相同：目标路径即输入路径 → 原地覆盖源文件
 
     夹具 32×32 经 2x 模型得 64×64。尺寸只证明「源文件被替换」，内容才算证明「替换成的是超分结果」
     （同尺寸坏图会全绿），故与同源图的参考产物比 PSNR：实测 99.0 dB（像素级一致），阈值取 40。
@@ -224,8 +224,8 @@ def test_no_rename_same_format_uppercase_extension_overwrites_in_place(workdir):
 @needs_engine
 @pytest.mark.parametrize("flag", [("--no-rename",), ("--suffix", "none")], ids=["no-rename", "suffix-none"])
 def test_no_rename_folder_input_writes_next_to_sources(workdir, flag):
-    """工单 68：关后缀段对目录输入同样生效 —— 产物 = 源文件同目录 + 原文件名 + 输出格式扩展名，
-    不再另建 B-(模型名)-nN-<倍率>/ 输出目录（撤销工单 50 定案 1 的「目录模式忽略该开关」）"""
+    """关后缀段对目录输入同样生效 —— 产物 = 源文件同目录 + 原文件名 + 输出格式扩展名，
+    不再另建 B-(模型名)-nN-<倍率>/ 输出目录（旧定案「目录模式忽略该开关」已撤销）"""
     folder = workdir / "B"
     folder.mkdir()
     make_png(folder / "p001.png")
@@ -256,7 +256,7 @@ def test_no_rename_folder_input_keeps_subdirectory_layout(workdir):
 
 @needs_engine
 def test_no_rename_folder_rejects_colliding_outputs(workdir):
-    """工单 68（评审 P1）：关后缀段 + 目录里产物撞车 → 跑之前就拒绝（退出码 1），源图一个字节都不许动。
+    """关后缀段 + 目录里产物撞车（评审 P1）→ 跑之前就拒绝（退出码 1），源图一个字节都不许动。
 
     两种撞法都要拒（② 是 r2 评审补的：r1 的守卫只索引输入，盖不住产物之间撞车）：
       ① 产物撞上**同批的另一个输入文件**：a.png + a.jpg 配 -f jpg（a.png 的产物就是 a.jpg）/ -f png；
@@ -299,7 +299,7 @@ def test_no_rename_folder_rejects_colliding_outputs(workdir):
 
 @needs_engine
 def test_folder_suffix_naming_rejects_colliding_outputs(workdir):
-    """工单 70：**开着**后缀段 + 目录里同 stem 不同扩展名 → 两个产物算到同一路径，跑之前拒绝
+    """**开着**后缀段 + 目录里同 stem 不同扩展名 → 两个产物算到同一路径，跑之前拒绝
 
     实测修复前的静默后果（bld 跑 1.jpg + 1.png 配 -f jpg，遍历顺序 1.jpg 在前）：
     两行都打 done、退出码 0，而产物目录里只有一个 1-(模型名)-n0-2.0x.jpg（后写的盖掉先写的）——
@@ -326,7 +326,7 @@ def test_folder_suffix_naming_rejects_colliding_outputs(workdir):
 @needs_engine
 def test_no_rename_folder_auto_picks_each_files_own_variant(workdir):
     """目录 + 关后缀段 + AUTO 档位不一致：产物名不带任何段，但每个文件仍按**自己**解析出的档位
-    选权重（工单 39 的逐文件档位在关后缀段路径下不得失效）。
+    选权重（逐文件档位在关后缀段路径下不得失效）。
 
     名字上已看不出档位，所以只能比内容：原地产物 vs「同图 + 显式该档位的单文件参考产物」的 PSNR。
     """

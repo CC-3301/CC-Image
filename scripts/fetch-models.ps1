@@ -42,7 +42,7 @@ function Extract-Prefix($zipPath, $prefix, $destName) {
     Write-Output "extracted: $destName"
 }
 
-# 1) waifu2x 系（waifu2x_upconv_7_art / waifu2x_cunet / waifu2x_upconv_7_photo；工单 30 改名）
+# 1) waifu2x 系（waifu2x_upconv_7_art / waifu2x_cunet / waifu2x_upconv_7_photo）
 $w2xZip = Get-ReleaseAsset 'nihui/waifu2x-ncnn-vulkan' 'windows\.zip$'
 Extract-Prefix $w2xZip 'models-upconv_7_anime_style_art_rgb/' 'waifu2x_upconv_7_art'
 Extract-Prefix $w2xZip 'models-cunet/' 'waifu2x_cunet'

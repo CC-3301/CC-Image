@@ -1,7 +1,7 @@
 // realesrgan implemented with ncnn library
 
 #include "realesrgan.h"
-#include "iu_log.h" // 统一日志出口（经引擎回调交宿主显示，不直写 stderr）
+#include "ci_log.h" // 统一日志出口（经引擎回调交宿主显示，不直写 stderr）
 
 #include <algorithm>
 #include <vector>
@@ -79,10 +79,10 @@ int RealESRGAN::load(const std::wstring& parampath, const std::wstring& modelpat
     release(); // 切倍数 / 切降噪档的重复加载：先丢掉上一次的权重与管线
 
     {
-        FILE* fp = iu_fopen(parampath, "rb");
+        FILE* fp = ci_fopen(parampath, "rb");
         if (!fp)
         {
-            iu_log_path_error("cannot open model file: ", parampath);
+            ci_log_path_error("cannot open model file: ", parampath);
             return -1;
         }
 
@@ -96,10 +96,10 @@ int RealESRGAN::load(const std::wstring& parampath, const std::wstring& modelpat
             return -1;
     }
     {
-        FILE* fp = iu_fopen(modelpath, "rb");
+        FILE* fp = ci_fopen(modelpath, "rb");
         if (!fp)
         {
-            iu_log_path_error("cannot open model file: ", modelpath);
+            ci_log_path_error("cannot open model file: ", modelpath);
             return -1;
         }
 
@@ -211,9 +211,9 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
     opt.workspace_vkallocator = blob_vkallocator;
     opt.staging_vkallocator = staging_vkallocator;
 
-    int ret = iu::skeleton_gpu(
+    int ret = ci::skeleton_gpu(
         vkdev, net, cfg, tta_mode,
-        iu::PrepadRule::None, realesrgan_preproc, realesrgan_postproc, iu::PostprocLayout::Realesrgan,
+        ci::PrepadRule::None, realesrgan_preproc, realesrgan_postproc, ci::PostprocLayout::Realesrgan,
         bicubic_2x, bicubic_3x, bicubic_4x,
         cfg.tilesize, 1, true, opt, inimage, outimage,
         [this](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
@@ -245,12 +245,12 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 
 int RealESRGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 {
-    iu::CpuSkeletonConfig sc;
+    ci::CpuSkeletonConfig sc;
     sc.cfg = &cfg;
     sc.net = &net;
     sc.tta_mode = false;
-    sc.prepad_rule = iu::PrepadRule::ScaleRound;
-    sc.cpu_norm_mode = iu::CpuNormMode::ByteReinterpret;
+    sc.prepad_rule = ci::PrepadRule::ScaleRound;
+    sc.cpu_norm_mode = ci::CpuNormMode::ByteReinterpret;
     sc.alpha_from_nopad = false;
     sc.border_type = ncnn::BORDER_REPLICATE;
     sc.scale4_residual = false;
@@ -264,7 +264,7 @@ int RealESRGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
     sc.bicubic_4x = nullptr;
 
     // CPU 路径的 alpha 由引擎侧 bicubic 合并另行处理；这里只写 RGB
-    auto postproc = [](const ncnn::Mat& out_f32, ncnn::Mat& outimage, const iu::CpuTileContext& ctx)
+    auto postproc = [](const ncnn::Mat& out_f32, ncnn::Mat& outimage, const ci::CpuTileContext& ctx)
     {
         const int out_x0 = ctx.pad_left * ctx.scale;
         const int out_y0 = ctx.pad_top * ctx.scale;
@@ -292,7 +292,7 @@ int RealESRGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
         }
     };
 
-    return iu::skeleton_cpu(
+    return ci::skeleton_cpu(
         sc, inimage, outimage,
         [this](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {

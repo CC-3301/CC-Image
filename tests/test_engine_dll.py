@@ -1,6 +1,6 @@
 """引擎动态库的 P/Invoke 面冒烟（ctypes 直调，锁住 GUI 依赖的导出契约）
 
-GUI（CC-Image.exe）经 DllImport 调用 iu_run_events(argc, argv, out_cb, err_cb, event_cb, user)；
+GUI（CC-Image.exe）经 DllImport 调用 ci_run_events(argc, argv, out_cb, err_cb, event_cb, user)；
 本测试用同一签名直调，验证退出码、结构化事件字段与产物落盘。
 """
 import ctypes
@@ -13,8 +13,8 @@ from PIL import Image
 
 from conftest import ENGINE_LIB, MODELS_DIR, REPO, make_png, needs_engine, run_engine
 
-DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
-MODELS = MODELS_DIR  # 统一从 conftest 取（IU_MODELS 可覆盖）
+DLL = Path(os.environ.get("CI_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
+MODELS = MODELS_DIR  # 统一从 conftest 取（CI_MODELS 可覆盖）
 
 needs_dll = pytest.mark.skipif(not DLL.exists(), reason="engine library not built")
 
@@ -22,14 +22,14 @@ LINE_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
 
 
 def run_dll(args):
-    """直调 iu_run_events；返回 (退出码, 事件列表, stdout行列表, stderr行列表)。
+    """直调 ci_run_events；返回 (退出码, 事件列表, stdout行列表, stderr行列表)。
 
     回调行含结尾换行；事件行是 UTF-8 JSON，解析为字典。
     """
     lib = ctypes.CDLL(str(DLL))
-    lib.iu_run_events.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
+    lib.ci_run_events.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
                                   LINE_CB, LINE_CB, LINE_CB, ctypes.c_void_p]
-    lib.iu_run_events.restype = ctypes.c_int
+    lib.ci_run_events.restype = ctypes.c_int
 
     events, out_lines, err_lines = [], [], []
 
@@ -46,7 +46,7 @@ def run_dll(args):
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
     argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
-    rc = lib.iu_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
+    rc = lib.ci_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, events, out_lines, err_lines
 
 

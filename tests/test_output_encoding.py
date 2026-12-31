@@ -1,4 +1,4 @@
-"""工单 17：引擎输出编码（管道/控制台统一 UTF-8）"""
+"""引擎输出编码（管道/控制台统一 UTF-8）"""
 import pytest
 
 from conftest import make_png, needs_engine, run_engine

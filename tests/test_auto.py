@@ -1,4 +1,4 @@
-"""工单 06：AUTO 降噪（伪影估计 → 档位映射）"""
+"""AUTO 降噪（伪影估计 → 档位映射）"""
 import pytest
 from PIL import Image
 
@@ -14,7 +14,7 @@ def test_auto_clean_image_resolves_level0(workdir):
     assert "denoise: auto resolved level=0" in p.stderr
     out = workdir / "clean-(waifu2x_cunet)-n0-2.0x.png"
     assert out.exists()
-    # level 0 → 命名写 -n0（工单 39）
+    # level 0 → 命名写 -n0
     assert not (workdir / "clean-(waifu2x_cunet)-n1-2.0x.png").exists()
 
 
@@ -67,7 +67,7 @@ def test_auto_multi_scale_model_works(workdir):
 
 @needs_engine
 def test_auto_folder_uniform_level_folder_uses_it_and_keeps_names(workdir):
-    """工单 39：全批档位一致 → 目录名写该档位，内部文件名原样镜像"""
+    """全批档位一致 → 目录名写该档位，内部文件名原样镜像"""
     folder = workdir / "manga"
     folder.mkdir()
     make_gradient(folder / "a.png")  # 干净 → level 0
@@ -101,7 +101,7 @@ def test_auto_folder_uniform_nonzero_level(workdir):
 
 @needs_engine
 def test_auto_folder_mixed_levels_mark_each_file(workdir):
-    """工单 39：档位不一致 → 目录名 -nX-，每个文件各自补 -nN"""
+    """档位不一致 → 目录名 -nX-，每个文件各自补 -nN"""
     folder = workdir / "mixed"
     folder.mkdir()
     make_gradient(folder / "a.png")  # 干净 → 0
@@ -121,11 +121,11 @@ def test_auto_folder_mixed_levels_mark_each_file(workdir):
     assert sorted(x.name for x in outdir.iterdir()) == sorted(expected)
 
 
-# ---- 工单 44/45 回归：AUTO 的档位完整性与批量权重重载 ----
+# ---- 回归：AUTO 的档位完整性与批量权重重载 ----
 
 @needs_engine
 def test_auto_rejected_when_denoise_ladder_incomplete(workdir):
-    """工单 44：AUTO 要求 无/低/中/高 四档齐备。
+    """AUTO 要求 无/低/中/高 四档齐备。
 
     realcugan-pro 只有 无/高：早期 AUTO 只检查「1/2/3 里存在任意一档」就放行，
     运行期按文件估计出 1/2 档后用它查清单（.at()）→ std::out_of_range → terminate。
@@ -140,7 +140,7 @@ def test_auto_rejected_when_denoise_ladder_incomplete(workdir):
 
 @needs_engine
 def test_auto_batch_zero_level_after_dirty_reloads_none_weights(workdir):
-    """工单 45：批量 AUTO 中「非 0 档在前、0 档在后」必须重载权重。
+    """批量 AUTO 中「非 0 档在前、0 档在后」必须重载权重。
 
     早期重载条件只比较倍数，而 AUTO 下 denoise_level 恒为 0，于是当前文件解析为 0 档时
     不触发重载 → 沿用上一个文件（脏图）的权重出图，命名却写 -n0。

@@ -10,18 +10,18 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parent.parent
 
-# 引擎产物名按平台区分：Windows 是 cc-image.exe + iu_engine.dll，
-# Linux 是无后缀可执行文件 + libiu_engine.so
+# 引擎产物名按平台区分：Windows 是 cc-image.exe + ci_engine.dll，
+# Linux 是无后缀可执行文件 + libci_engine.so
 ENGINE_EXE = "cc-image.exe" if os.name == "nt" else "cc-image"
-ENGINE_LIB = "iu_engine.dll" if os.name == "nt" else "libiu_engine.so"
+ENGINE_LIB = "ci_engine.dll" if os.name == "nt" else "libci_engine.so"
 
 
 def _resolve_engine():
-    """引擎路径：IU_ENGINE 显式指定 > bld/（本仓库构建产物）> build/Release/（旧布局兜底）。
+    """引擎路径：CI_ENGINE 显式指定 > bld/（本仓库构建产物）> build/Release/（旧布局兜底）。
 
     默认值曾指向 build/Release/，在本布局下不存在，会让全部用例静默 skip（假绿）。
     """
-    env = os.environ.get("IU_ENGINE")
+    env = os.environ.get("CI_ENGINE")
     if env:
         return Path(env)
     legacy = REPO / "build" / "Release" / ENGINE_EXE
@@ -29,9 +29,9 @@ def _resolve_engine():
 
 
 ENGINE = _resolve_engine()
-MODEL = os.environ.get("IU_MODEL", "waifu2x_upconv_7_art")
+MODEL = os.environ.get("CI_MODEL", "waifu2x_upconv_7_art")
 # 模型目录：与引擎同样的优先序（显式环境变量 > 仓库 models/）；各测试统一从这里取
-MODELS_DIR = Path(os.environ.get("IU_MODELS", REPO / "models"))
+MODELS_DIR = Path(os.environ.get("CI_MODELS", REPO / "models"))
 
 needs_engine = pytest.mark.skipif(not ENGINE.exists(), reason="engine exe not built")
 
@@ -57,7 +57,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     else:
         terminalreporter.write_sep("=", "警告：引擎未构建，测试未真正执行", red=True, bold=True)
         terminalreporter.write_line(f"引擎路径不存在：{ENGINE}")
-        terminalreporter.write_line("先构建引擎（scripts/engine-build.bat 或 scripts/engine-build.sh），或设 IU_ENGINE 指向引擎可执行文件")
+        terminalreporter.write_line("先构建引擎（scripts/engine-build.bat 或 scripts/engine-build.sh），或设 CI_ENGINE 指向引擎可执行文件")
     terminalreporter.write_line(f"被跳过：{len(skipped)} 个用例 —— 本次全绿不代表这些用例通过")
     for report in skipped[:10]:
         terminalreporter.write_line(f"  · {report.nodeid}：{_skip_reason(report)}")
@@ -93,7 +93,7 @@ def _checker_img(size=(64, 64), mode="RGB"):
                 px[x, y] = v[0]
             elif mode == "RGBA":
                 # 左半透明 255、右半 128（原先写成 v + (int) → tuple+int 直接 TypeError；
-                # 工单 71 补 alpha 用例时才发现这个分支从没被跑过，详见票面）
+                # 补 alpha 用例时才发现这个分支从没被跑过）
                 px[x, y] = v + (255 if x < w // 2 else 128,)
     return img
 

@@ -26,7 +26,7 @@ public:
 
 public:
     // 共用配置（scale / tilesize / prepadding）
-    iu::BackendConfig cfg;
+    ci::BackendConfig cfg;
 
 private:
     ncnn::Net net;

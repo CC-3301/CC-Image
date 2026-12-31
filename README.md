@@ -3,16 +3,16 @@
 本地图像处理工具，waifu2x-caffe 的现代继任者：推理基于 ncnn + Vulkan，Nvidia/AMD/Intel 显卡通用， CPU 兜底。
 附带格式转换和批量重命名功能。
 
-术语表见 [GLOSSARY.md](./GLOSSARY.md)；关键决策见 [docs/adr/](./docs/adr/)；规格与工单见 [.scratch/image-upscale/](./.scratch/image-upscale/)。
+术语表见 [GLOSSARY.md](./GLOSSARY.md)；关键决策见 [docs/adr/](./docs/adr/)；规格与工单见 [.scratch/cc-image/](./.scratch/cc-image/)。
 
 ## 构建（Windows）
 
-前置：Visual Studio 2022（C++ 桌面开发 + "C++ CMake 工具"组件）、Vulkan SDK、.NET 8 SDK。标准安装下脚本自动探测工具链；便携/非标准安装用环境变量覆盖（`IU_VS_PATH` / `IU_CMAKE` / `IU_DOTNET`）。
+前置：Visual Studio 2022（C++ 桌面开发 + "C++ CMake 工具"组件）、Vulkan SDK、.NET 8 SDK。标准安装下脚本自动探测工具链；便携/非标准安装用环境变量覆盖（`CI_VS_PATH` / `CI_CMAKE` / `CI_DOTNET`）。
 
 ```powershell
 git submodule update --init --recursive
 
-# 引擎（ncnn + Vulkan + CPU）→ bld\iu_engine.dll
+# 引擎（ncnn + Vulkan + CPU）→ bld\ci_engine.dll
 # （另有测试缝薄壳 bld\cc-image.exe，仅自动化测试用，不随发布分发）
 scripts\engine-build.bat
 
@@ -28,7 +28,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version vX.Y.Z
 
 ## 构建（Linux）
 
-图形界面是 WPF，仅 Windows 提供；Linux 只构建引擎命令行与测试缝（`bld/cc-image`、`bld/libiu_engine.so`）。
+图形界面是 WPF，仅 Windows 提供；Linux 只构建引擎命令行与测试缝（`bld/cc-image`、`bld/libci_engine.so`）。
 
 前置：C++17 编译器、CMake ≥ 3.16、Ninja、Vulkan 开发包（如 Debian/Ubuntu 的 `libvulkan-dev`）与 Vulkan 驱动；测试另需 Python 3 与 `pytest` / `Pillow` / `numpy`。
 
@@ -38,7 +38,7 @@ git submodule update --init --recursive
 # 引擎（ncnn + Vulkan + CPU）
 scripts/engine-build.sh
 
-# 测试（默认取 bld/cc-image，可用 IU_ENGINE 覆盖）
+# 测试（默认取 bld/cc-image，可用 CI_ENGINE 覆盖）
 python3 -m pytest tests -q
 ```
 

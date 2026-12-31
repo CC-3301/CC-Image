@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-if os.environ.get("IU_LOW_PRIORITY") == "1" and sys.platform == "win32":
+if os.environ.get("CI_LOW_PRIORITY") == "1" and sys.platform == "win32":
     import ctypes
 
     ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x40)

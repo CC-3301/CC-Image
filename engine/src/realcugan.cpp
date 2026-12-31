@@ -1,7 +1,7 @@
 // realcugan implemented with ncnn library
 
 #include "realcugan.h"
-#include "iu_log.h" // 统一日志出口（经引擎回调交宿主显示，不直写 stderr）
+#include "ci_log.h" // 统一日志出口（经引擎回调交宿主显示，不直写 stderr）
 
 #include <algorithm>
 #include <vector>
@@ -80,7 +80,7 @@ RealCUGAN::~RealCUGAN()
 // 释放当前已加载的权重与全部管线：析构与 load() 开头共用。
 // ncnn 的 load_param 不清空已有层（逐行追加），旧 Pipeline / Interp 层也会泄漏，
 // 所以「切倍数 / 切降噪档」的重复加载必须先释放。
-// 另：4x postproc 原先漏在析构之外（工单 44-47 审查发现的内存泄漏）。
+// 另：4x postproc 原先漏在析构之外（审查发现的内存泄漏）。
 void RealCUGAN::release()
 {
     net.clear();
@@ -134,10 +134,10 @@ int RealCUGAN::load(const std::wstring& parampath, const std::wstring& modelpath
     }
 
     {
-        FILE* fp = iu_fopen(parampath, "rb");
+        FILE* fp = ci_fopen(parampath, "rb");
         if (!fp)
         {
-            iu_log_path_error("cannot open model file: ", parampath);
+            ci_log_path_error("cannot open model file: ", parampath);
             return -1;
         }
 
@@ -151,10 +151,10 @@ int RealCUGAN::load(const std::wstring& parampath, const std::wstring& modelpath
             return -1;
     }
     {
-        FILE* fp = iu_fopen(modelpath, "rb");
+        FILE* fp = ci_fopen(modelpath, "rb");
         if (!fp)
         {
-            iu_log_path_error("cannot open model file: ", modelpath);
+            ci_log_path_error("cannot open model file: ", modelpath);
             return -1;
         }
 
@@ -272,14 +272,14 @@ int RealCUGAN::load(const std::wstring& parampath, const std::wstring& modelpath
     return 0;
 }
 
-iu::CpuSkeletonConfig RealCUGAN::make_cpu_skeleton_config() const
+ci::CpuSkeletonConfig RealCUGAN::make_cpu_skeleton_config() const
 {
-    iu::CpuSkeletonConfig sc;
+    ci::CpuSkeletonConfig sc;
     sc.cfg = &cfg;
     sc.net = &net;
     sc.tta_mode = tta_mode;
-    sc.prepad_rule = iu::PrepadRule::Realcugan;
-    sc.norm_mode = cfg.pro ? iu::NormMode::ProAffine : iu::NormMode::MulInv255;
+    sc.prepad_rule = ci::PrepadRule::Realcugan;
+    sc.norm_mode = cfg.pro ? ci::NormMode::ProAffine : ci::NormMode::MulInv255;
     sc.alpha_from_nopad = false;
     sc.border_type = 2; // ncnn::BORDER_REFLECT
     sc.scale4_residual = true;
@@ -340,12 +340,12 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
     opt.workspace_vkallocator = blob_vkallocator;
     opt.staging_vkallocator = staging_vkallocator;
 
-    int ret = iu::skeleton_gpu(
+    int ret = ci::skeleton_gpu(
         vkdev, net, cfg, tta_mode,
-        iu::PrepadRule::Realcugan,
+        ci::PrepadRule::Realcugan,
         realcugan_preproc,
         cfg.scale == 4 ? realcugan_4x_postproc : realcugan_postproc,
-        cfg.scale == 4 ? iu::PostprocLayout::Realcugan4x : iu::PostprocLayout::Standard,
+        cfg.scale == 4 ? ci::PostprocLayout::Realcugan4x : ci::PostprocLayout::Standard,
         bicubic_2x, bicubic_3x, bicubic_4x,
         cfg.tilesize, 1, true, opt, inimage, outimage,
         [this](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
@@ -372,10 +372,10 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 
 int RealCUGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage) const
 {
-    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    ci::CpuSkeletonConfig sc = make_cpu_skeleton_config();
     sc.early_out = true;
 
-    return iu::skeleton_cpu(
+    return ci::skeleton_cpu(
         sc, inimage, outimage,
         [this](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
@@ -579,9 +579,9 @@ int RealCUGAN::process_cpu_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& ou
 int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache) const
 {
     ncnn::Mat dummy;
-    return iu::skeleton_gpu(
+    return ci::skeleton_gpu(
         vkdev, net, cfg, tta_mode,
-        iu::PrepadRule::Realcugan, realcugan_preproc, nullptr, iu::PostprocLayout::Standard,
+        ci::PrepadRule::Realcugan, realcugan_preproc, nullptr, ci::PostprocLayout::Standard,
         bicubic_2x, bicubic_3x, bicubic_4x,
         cfg.tilesize, 1, false, opt, inimage, dummy,
         [this, &names, &outnames, &cache](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
@@ -615,12 +615,12 @@ int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std
 
 int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, const ncnn::Option& opt, FeatureCache& cache) const
 {
-    return iu::skeleton_gpu(
+    return ci::skeleton_gpu(
         vkdev, net, cfg, tta_mode,
-        iu::PrepadRule::Realcugan,
+        ci::PrepadRule::Realcugan,
         realcugan_preproc,
         cfg.scale == 4 ? realcugan_4x_postproc : realcugan_postproc,
-        cfg.scale == 4 ? iu::PostprocLayout::Realcugan4x : iu::PostprocLayout::Standard,
+        cfg.scale == 4 ? ci::PostprocLayout::Realcugan4x : ci::PostprocLayout::Standard,
         bicubic_2x, bicubic_3x, bicubic_4x,
         cfg.tilesize, 1, true, opt, inimage, outimage,
         [this, &names, &cache](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
@@ -651,11 +651,11 @@ int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<s
     const int h = inimage.h;
 
     std::vector< std::vector<ncnn::VkMat> > feats(names.size());
-    const int blocks = iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
+    const int blocks = ci::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 ncnn::VkMat feat;
                 cache.load(yi, xi, ti, names[i], feat);
@@ -735,11 +735,11 @@ int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<s
     cmd.submit_and_wait();
     cmd.reset();
 
-    iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
+    ci::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 cache.save(yi, xi, ti, names[i], avgfeats[i]);
             });
@@ -752,9 +752,9 @@ int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<s
 int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache) const
 {
     ncnn::Mat dummy;
-    return iu::skeleton_gpu(
+    return ci::skeleton_gpu(
         vkdev, net, cfg, tta_mode,
-        iu::PrepadRule::Realcugan, realcugan_preproc, nullptr, iu::PostprocLayout::Standard,
+        ci::PrepadRule::Realcugan, realcugan_preproc, nullptr, ci::PostprocLayout::Standard,
         bicubic_2x, bicubic_3x, bicubic_4x,
         32, 3, false, opt, inimage, dummy,
         [this, &names, &outnames, &cache](const ncnn::VkMat& in_tile, ncnn::VkMat& out_tile, ncnn::VkCompute& cmd,
@@ -791,11 +791,11 @@ int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const st
     const int h = inimage.h;
 
     std::vector< std::vector<ncnn::VkMat> > feats(names.size());
-    const int blocks = iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
+    const int blocks = ci::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 ncnn::VkMat feat;
                 cache.load(yi, xi, ti, names[i], feat);
@@ -875,11 +875,11 @@ int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const st
     cmd.submit_and_wait();
     cmd.reset();
 
-    iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
+    ci::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 cache.save(yi, xi, ti, names[i], avgfeats[i]);
                 cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);
@@ -900,10 +900,10 @@ int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const st
 int RealCUGAN::process_cpu_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache) const
 {
     ncnn::Mat dummy;
-    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    ci::CpuSkeletonConfig sc = make_cpu_skeleton_config();
     sc.write_output = false;
 
-    return iu::skeleton_cpu(
+    return ci::skeleton_cpu(
         sc, inimage, dummy,
         [this, &names, &outnames, &cache](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
@@ -929,9 +929,9 @@ int RealCUGAN::process_cpu_se_stage0(const ncnn::Mat& inimage, const std::vector
 
 int RealCUGAN::process_cpu_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, FeatureCache& cache) const
 {
-    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    ci::CpuSkeletonConfig sc = make_cpu_skeleton_config();
 
-    return iu::skeleton_cpu(
+    return ci::skeleton_cpu(
         sc, inimage, outimage,
         [this, &names, &cache](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
@@ -954,11 +954,11 @@ int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vect
     const int h = inimage.h;
 
     std::vector< std::vector<ncnn::Mat> > feats(names.size());
-    const int blocks = iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
+    const int blocks = ci::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 ncnn::Mat feat;
                 cache.load(yi, xi, ti, names[i], feat);
@@ -1000,11 +1000,11 @@ int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vect
         }
     }
 
-    iu::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
+    ci::skeleton_tile_grid(w, h, cfg.tilesize, 1, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 cache.save(yi, xi, ti, names[i], avgfeats[i]);
             });
@@ -1017,12 +1017,12 @@ int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vect
 int RealCUGAN::process_cpu_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache) const
 {
     ncnn::Mat dummy;
-    iu::CpuSkeletonConfig sc = make_cpu_skeleton_config();
+    ci::CpuSkeletonConfig sc = make_cpu_skeleton_config();
     sc.write_output = false;
     sc.tile_size = 32;
     sc.tile_step = 3;
 
-    return iu::skeleton_cpu(
+    return ci::skeleton_cpu(
         sc, inimage, dummy,
         [this, &names, &outnames, &cache](const ncnn::Mat& in_tile, ncnn::Mat& out_tile, int ti, int yi, int xi)
         {
@@ -1051,11 +1051,11 @@ int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, cons
     const int h = inimage.h;
 
     std::vector< std::vector<ncnn::Mat> > feats(names.size());
-    const int blocks = iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
+    const int blocks = ci::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 ncnn::Mat feat;
                 cache.load(yi, xi, ti, names[i], feat);
@@ -1097,11 +1097,11 @@ int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, cons
         }
     }
 
-    iu::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
+    ci::skeleton_tile_grid(w, h, 32, 3, [&](int yi, int xi, int, int)
     {
         for (size_t i = 0; i < names.size(); i++)
         {
-            iu::skeleton_for_tta(tta_mode, [&](int ti)
+            ci::skeleton_for_tta(tta_mode, [&](int ti)
             {
                 cache.save(yi, xi, ti, names[i], avgfeats[i]);
                 cache.save(yi, xi + 1, ti, names[i], avgfeats[i]);

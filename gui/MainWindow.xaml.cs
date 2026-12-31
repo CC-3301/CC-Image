@@ -27,10 +27,10 @@ public partial class MainWindow : Window
     private List<ModelEntry> _models = new();
     // 运行态由 _running 与开始/取消按钮的禁用状态共同守卫（引擎在进程内同步跑，没有可等待的 Process 对象）
 
-    // 工单 13：滑条 ↔ 输入框同步的重入保护
+    // 滑条 ↔ 输入框同步的重入保护
     private int _quality = 90;
 
-    // 工单 41：降噪下拉项 ↔ 引擎档位的登记表（自动 = -1），与 DenoiseBox.Items 一一对应
+    // 降噪下拉项 ↔ 引擎档位的登记表（自动 = -1），与 DenoiseBox.Items 一一对应
     // （下拉项按模型能力动态增删，缺档位的模型上“序号”不再等于“档位”）
     private readonly List<int> _denoiseLevels = new();
 
@@ -39,7 +39,7 @@ public partial class MainWindow : Window
     private readonly DenoiseMemory _denoiseMemory = new();
     private bool _suppressDenoiseWrite;
 
-    // 工单 42：降采样滤镜的 token ↔ 标签表已移到 SettingsStore（单一定义来源）——
+    // 降采样滤镜的 token ↔ 标签表已移到 SettingsStore（单一定义来源）——
     // 原先定义在此处、由 SettingsStore 反向引用 MainWindow，依赖方向是颠倒的
 
     // 添加后缀四态的用户选择（引擎 token：both/folder/file/none）。setting.ini 键 LastAddSuffix，
@@ -47,7 +47,7 @@ public partial class MainWindow : Window
     // 本控件对文件与文件夹输入都生效且**永不灰置**：输入框内容不影响它，程序化设值只剩构造函数里
     // 的记忆值恢复一处，因此没有抑制标志
     private string _addSuffix = SettingsStore.DefaultAddSuffixToken;
-    // 工单 69：删除输入文件开关的用户选择（true = 开）。setting.ini 键 LastDeleteInput。
+    // 删除输入文件开关的用户选择（true = 开）。setting.ini 键 LastDeleteInput。
     // 语义：产物写盘成功后删掉源文件；产物与输入同路径（原地覆盖）时引擎侧跳过删除
     private bool _deleteInput = SettingsStore.DefaultDeleteInput;
     // 序列化重命名开关的用户选择（true = 开）。setting.ini 键 LastSeqRename，缺键/非法值回退「关」。
@@ -70,17 +70,17 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _dropOverlayGuard.Tick += OnDropOverlayGuardTick;
-        // 工单 31：标题带版本号（唯一来源 csproj <Version>，发版只改一处）
+        // 标题带版本号（唯一来源 csproj <Version>，发版只改一处）
         var ver = typeof(MainWindow).Assembly.GetName().Version;
         Title = $"CC-Image v{ver?.ToString(3) ?? "?"}";
-        // 工单 32：窗口/任务栏图标（exe 文件图标见 csproj ApplicationIcon，同一资源）
+        // 窗口/任务栏图标（exe 文件图标见 csproj ApplicationIcon，同一资源）
         Icon = BitmapFrame.Create(new Uri("pack://application:,,,/assets/app.ico", UriKind.Absolute));
-        // 工单 25/37：几何恢复必须在显示之前（Loaded 时窗口已渲染，先闪默认位再跳走）；
+        // 几何恢复必须在显示之前（Loaded 时窗口已渲染，先闪默认位再跳走）；
         // 引擎定位与其余设置恢复仍在 OnLoaded
-        // 工单 42：降采样下拉（与模型无关的固定档位表）
+        // 降采样下拉（与模型无关的固定档位表）
         foreach (var label in SettingsStore.DownFilterLabels)
             DownFilterBox.Items.Add(label);
-        // 工单 71：输出格式下拉（JPG / PNG / WebP / 与输入格式相同）—— 项与 token 同一份表，
+        // 输出格式下拉（JPG / PNG / WebP / 与输入格式相同）—— 项与 token 同一份表，
         // 不再在 XAML 里写死 ComboBoxItem（否则「界面文案 → 引擎 token」得再拍一次映射）
         foreach (var label in SettingsStore.OutputFormatLabels)
             FormatBox.Items.Add(label);
@@ -95,20 +95,20 @@ public partial class MainWindow : Window
             SequenceRenameBox.Items.Add(label);
         }
         var s = SettingsStore.Load();
-        // 工单 59：降采样滤镜的记忆值同样在此读定（理由同 51：RestoreSettings 在 models 缺失/
+        // 降采样滤镜的记忆值同样在此读定（理由同上：RestoreSettings 在 models 缺失/
         // 清单为空时早退，只在那里赋值会让 OnClosing 拿初值 Lanczos 把用户存的 Box 抹掉）
         var dfIdx = Array.IndexOf(SettingsStore.DownFilterTokens, s.DownFilter);
         DownFilterBox.SelectedIndex = dfIdx >= 0 ? dfIdx : SettingsStore.DefaultDownFilterIndex;
         _addSuffix = s.AddSuffix;
         // 恢复记忆值（SelectedIndex 触发的 SelectionChanged 写回的就是刚读出的值）
         AddSuffixBox.SelectedIndex = SettingsStore.AddSuffixIndexFrom(_addSuffix);
-        // 工单 69：删除输入文件开关同理（与模型无关 + OnClosing 无条件写回）
+        // 删除输入文件开关同理（与模型无关 + OnClosing 无条件写回）
         _deleteInput = s.DeleteInput;
         DeleteInputBox.SelectedIndex = SettingsStore.SwitchIndexFrom(_deleteInput);
         // 序列化重命名开关同理
         _sequenceRename = s.SequenceRename;
         SequenceRenameBox.SelectedIndex = SettingsStore.SwitchIndexFrom(_sequenceRename);
-        // 工单 71：输出格式的记忆值在构造函数读定（与 DownFilter / AddSuffix / Denoise 同款，工单 59 口径）——
+        // 输出格式的记忆值在构造函数读定（与 DownFilter / AddSuffix / Denoise 同款）——
         // 本控件在 OnClosing 是无条件写回，而 RestoreSettings 在 models 缺失/清单为空时早退，
         // 只在那里赋值会让「关窗写回」拿 -1（未选中）或初值把用户存的 png/webp/same 抹成 jpg
         FormatBox.SelectedIndex = SettingsStore.OutputFormatIndexFrom(s.OutputExt);
@@ -125,7 +125,7 @@ public partial class MainWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        // 工单 27：引擎为进程内 iu_engine.dll；models 目录由 GUI 定位（单一定义来源），显式传参
+        // 引擎为进程内 ci_engine.dll；models 目录由 GUI 定位（单一定义来源），显式传参
         if (!LocateModels(out _modelsDir))
         {
             Log("错误：未找到 models 目录（应与 CC-Image.exe 同目录，开发布局在仓库根）");
@@ -141,7 +141,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 工单 21：显示名 A-Z 排序（不区分大小写），清单顺序不影响展示
+        // 显示名 A-Z 排序（不区分大小写），清单顺序不影响展示
         _models.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
         // 无模型（仅插值缩放）：GUI 固定项，不来自 manifest；置顶显示
         var modelCount = _models.Count;
@@ -149,14 +149,14 @@ public partial class MainWindow : Window
         foreach (var m in _models)
             ModelBox.Items.Add(m.Display);
 
-        // 工单 14：恢复上次设置（先选模型触发能力钳制，再恢复其余项）
+        // 恢复上次设置（先选模型触发能力钳制，再恢复其余项）
         var s = SettingsStore.Load();
         var modelIdx = _models.FindIndex(m => m.Id == s.ModelId);
         ModelBox.SelectedIndex = modelIdx >= 0 ? modelIdx : 0;
         RestoreSettings(s);
-        // 工单 37：窗口几何已改在构造函数显示前恢复，此处不再重复
+        // 窗口几何已改在构造函数显示前恢复，此处不再重复
 
-        // 工单 33：启动完成后日志只此一条；工单 52：文案不带「引擎」二字，勿再「补齐」
+        // 启动完成后日志只此一条；文案不带「引擎」二字，勿再「补齐」
         Log($"就绪，已加载 {modelCount} 个模型");
     }
 
@@ -176,25 +176,25 @@ public partial class MainWindow : Window
         if (s.ScaleWidth > 0) WidthBox.Text = s.ScaleWidth.ToString();
         if (s.ScaleHeight > 0) HeightBox.Text = s.ScaleHeight.ToString();
 
-        // 工单 59：降采样滤镜已移到构造函数恢复（与「models 是否加载成功」解耦），此处不再重复；
-        // 工单 71：输出格式同理（见构造函数）
+        // 降采样滤镜已移到构造函数恢复（与「models 是否加载成功」解耦），此处不再重复；
+        // 输出格式同理（见构造函数）
 
         // 质量：真源为输入框（v0.2.4 去滑条），非法存储值回退默认 90
         var q = (s.OutputQuality >= 0 && s.OutputQuality <= 100) ? s.OutputQuality : 90;
         _quality = q;
         QualityInput.Text = q.ToString();
 
-        // 工单 51：后缀开关的记忆值已在构造函数读过（与模型可用性无关），此处不重复赋值
+        // 后缀开关的记忆值已在构造函数读过（与模型可用性无关），此处不重复赋值
     }
 
-    // 工单 18：日志区高度上限 = 窗口可用高度的 60%（下限由 XAML MinHeight 保证；
+    // 日志区高度上限 = 窗口可用高度的 60%（下限由 XAML MinHeight 保证；
     //「开始」行的下限由 StartRow 的 MinHeight=42 保证，拖到极限不会把按钮挤掉）
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
     {
         LogRow.MaxHeight = Math.Max(80, e.NewSize.Height * 0.6);
     }
 
-    // ---- 工单 25：恢复窗口几何（逐项校验，与 setting.ini 其余项同款静默回退语义）----
+    // ---- 恢复窗口几何（逐项校验，与 setting.ini 其余项同款静默回退语义）----
     private void RestoreWindowBounds(SettingsStore s)
     {
         // 尺寸：低于最小尺寸的记录不采用
@@ -205,7 +205,7 @@ public partial class MainWindow : Window
         }
 
         // 位置：与虚拟屏幕有交集且未超出屏幕才采用（拔显示器/改分辨率防丢窗口）；
-        // 否则回退为屏幕居中（工单 25 的「回退居中」，原先保持系统默认位）
+        // 否则回退为屏幕居中（「回退居中」，原先保持系统默认位）
         bool positionRestored = false;
         if (s.WindowLeft != int.MinValue && s.WindowTop != int.MinValue)
         {
@@ -227,7 +227,7 @@ public partial class MainWindow : Window
             WindowState = WindowState.Maximized;
     }
 
-    // 工单 27：models 目录由 GUI 定位（单一定义来源），随后显式传 --models-dir 给引擎
+    // models 目录由 GUI 定位（单一定义来源），随后显式传 --models-dir 给引擎
     // dist 布局：models 与 CC-Image.exe 同目录；开发布局：从 bin 输出向上回溯至仓库根
     private static bool LocateModels(out string modelsDir)
     {
@@ -257,12 +257,12 @@ public partial class MainWindow : Window
             ScaleBox.Items.Add($"{sc}.0x");
         ScaleBox.SelectedIndex = 0;
 
-        // 降噪档位（工单 22 中文文案；工单 23 能力判据；工单 24 默认档；工单 49 默认档修订与记忆）
-        // 工单 41：项与引擎档位同步登记，构造命令行时按登记值取，不能再用序号推档位
-        // 工单 44：AUTO 需要 无/低/中/高 四档齐备（引擎侧同样拒绝不连续档位），
+        // 降噪档位（中文文案；能力判据；默认档；默认档修订与记忆）
+        // 项与引擎档位同步登记，构造命令行时按登记值取，不能再用序号推档位
+        // AUTO 需要 无/低/中/高 四档齐备（引擎侧同样拒绝不连续档位），
         //          故 realcugan-pro 这类只有 无/高 的模型不提供「自动」项
-        // 工单 49：档位齐备 → 默认「自动」；不齐 → 默认最高可用档（pro = 无/高 → 「高」）；
-        //          不支持降噪 → 固定「无」（工单 23 判据不变）
+        // 档位齐备 → 默认「自动」；不齐 → 默认最高可用档（pro = 无/高 → 「高」）；
+        //          不支持降噪 → 固定「无」（判据不变）
         _suppressDenoiseWrite = true;
         DenoiseBox.Items.Clear();
         _denoiseLevels.Clear();
@@ -288,7 +288,7 @@ public partial class MainWindow : Window
         _denoiseMemory.CommitSelection(_models[ModelBox.SelectedIndex], _denoiseLevels, DenoiseBox.SelectedIndex);
     }
 
-    // ---- 工单 13 → v0.2.4：质量去滑条，真源为 _quality，输入框失焦规整 ----
+    // ---- v0.2.4：质量去滑条，真源为 _quality，输入框失焦规整 ----
     private void OnQualityInputChanged(object sender, TextChangedEventArgs e)
     {
         if (int.TryParse(QualityInput.Text, out var q))
@@ -314,8 +314,8 @@ public partial class MainWindow : Window
     // 下面的 SelectionChanged 只在用户点击与构造函数恢复记忆值时触发，后者写回的就是刚读出的值，
     // 故不需要抑制标志
 
-    // 工单 62：「输入是否有效」的单一定义来源（发参前的合法性校验）—— 文件夹 / 空 / 无效路径均无效。
-    // 工单 68 后「是不是文件」不再有第二个消费者（开关的灰置跟随已删），故 IsFileInput 内联到此
+    // 「输入是否有效」的单一定义来源（发参前的合法性校验）—— 文件夹 / 空 / 无效路径均无效。
+    // 「是不是文件」不再有第二个消费者（开关的灰置跟随已删），故 IsFileInput 内联到此
     private static bool IsValidInput(string input)
         => !string.IsNullOrWhiteSpace(input) && (File.Exists(input) || Directory.Exists(input));
 
@@ -729,14 +729,14 @@ public partial class MainWindow : Window
         _runner?.RequestCancel();
     }
 
-    // 工单 17：日志为可复制、自动换行的只读文本
+    // 日志为可复制、自动换行的只读文本
     private void Log(string text)
     {
         LogBox.AppendText(text + Environment.NewLine);
         LogBox.ScrollToEnd();
     }
 
-    // ---- 工单 14 + 25：退出时保存设置（含窗口几何）----
+    // ---- 退出时保存设置（含窗口几何）----
     private void OnClosing(object sender, CancelEventArgs e)
     {
         // 批量重命名窗口不设 Owner，主窗口关闭时手动一并关闭
@@ -757,13 +757,13 @@ public partial class MainWindow : Window
             s.OutputQuality = _quality;
         }
 
-        // 工单 42：降采样滤镜（与模型无关，引擎缺失时也照样记录）
+        // 降采样滤镜（与模型无关，引擎缺失时也照样记录）
         s.DownFilter = SettingsStore.DownFilterTokenAt(DownFilterBox.SelectedIndex);
 
         // 添加后缀四态（同样与模型无关）
         s.AddSuffix = _addSuffix;
 
-        // 工单 69：删除输入文件开关（同样与模型无关）
+        // 删除输入文件开关（同样与模型无关）
         s.DeleteInput = _deleteInput;
 
         // 序列化重命名开关（同样与模型无关）
@@ -777,7 +777,7 @@ public partial class MainWindow : Window
         // （见 SettingsStore.IsDenoiseModelIdStorable）
         _denoiseMemory.SaveTo(s, _models);
 
-        // 工单 25：窗口几何 —— 最大化/最小化时记 RestoreBounds（还原态坐标），否则记当前值
+        // 窗口几何 —— 最大化/最小化时记 RestoreBounds（还原态坐标），否则记当前值
         var wb = WindowState == WindowState.Maximized || WindowState == WindowState.Minimized
             ? RestoreBounds
             : new Rect(Left, Top, Width, Height);
@@ -814,28 +814,28 @@ public partial class MainWindow : Window
     }
 }
 
-// ---- 工单 27：iu_engine.dll 导入面（C API 见 engine/src/engine_api.h）----
+// ---- ci_engine.dll 导入面（C API 见 engine/src/engine_api.h）----
 // 单文件发布时该 DLL 由打包器收编，启动时自动解压至 %TEMP%\.net 后加载
 internal static class EngineApi
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void LineCb(IntPtr lineUtf8, IntPtr user);
 
-    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int iu_run_events(int argc,
+    [DllImport("ci_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ci_run_events(int argc,
         [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
         LineCb outCb, LineCb errCb, LineCb eventCb, IntPtr user);
 
-    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int iu_plan_run(int argc,
+    [DllImport("ci_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ci_plan_run(int argc,
         [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
         LineCb outCb, LineCb errCb, LineCb eventCb, IntPtr user);
 
-    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
-    public static extern void iu_request_cancel();
+    [DllImport("ci_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern void ci_request_cancel();
 
-    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int iu_list_models([MarshalAs(UnmanagedType.LPWStr)] string modelsDir, LineCb outCb, IntPtr user);
+    [DllImport("ci_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int ci_list_models([MarshalAs(UnmanagedType.LPWStr)] string modelsDir, LineCb outCb, IntPtr user);
 }
 
 public static class EngineClient
@@ -852,7 +852,7 @@ public static class EngineClient
 
         try
         {
-            if (EngineApi.iu_list_models(modelsDir, outCb, IntPtr.Zero) != 0)
+            if (EngineApi.ci_list_models(modelsDir, outCb, IntPtr.Zero) != 0)
                 return new List<ModelEntry>();
         }
         catch (DllNotFoundException) { return new List<ModelEntry>(); }
@@ -895,16 +895,16 @@ public static class EngineClient
 
         try
         {
-            return EngineApi.iu_run_events(argv.Length, argv, outCb, errCb, eventCb, IntPtr.Zero);
+            return EngineApi.ci_run_events(argv.Length, argv, outCb, errCb, eventCb, IntPtr.Zero);
         }
         catch (DllNotFoundException)
         {
-            onStderrLine("错误：未找到 iu_engine.dll（应与 CC-Image.exe 同目录分发）");
+            onStderrLine("错误：未找到 ci_engine.dll（应与 CC-Image.exe 同目录分发）");
             return -1;
         }
         catch (EntryPointNotFoundException)
         {
-            onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run_events 导出）");
+            onStderrLine("错误：ci_engine.dll 版本不匹配（缺少 ci_run_events 导出）");
             return -1;
         }
     }
@@ -925,7 +925,7 @@ public static class EngineClient
 
         try
         {
-            EngineApi.iu_plan_run(argv.Length, argv, null, null, eventCb, IntPtr.Zero);
+            EngineApi.ci_plan_run(argv.Length, argv, null, null, eventCb, IntPtr.Zero);
         }
         catch (DllNotFoundException) { return null; }
         catch (EntryPointNotFoundException) { return null; }
@@ -937,7 +937,7 @@ public static class EngineClient
     {
         try
         {
-            EngineApi.iu_request_cancel();
+            EngineApi.ci_request_cancel();
         }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }

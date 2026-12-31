@@ -1,6 +1,6 @@
 """取消处理：DLL 直调缝验证取消契约
 
-在事件回调收到首个文件的进度事件时调用 iu_request_cancel，断言退出码 4、
+在事件回调收到首个文件的进度事件时调用 ci_request_cancel，断言退出码 4、
 已完成文件产物完整保留、剩余文件不再处理、无残留临时文件；再跑一次正常任务验证标志复位。
 """
 import ctypes
@@ -13,7 +13,7 @@ from PIL import Image
 
 from conftest import ENGINE_LIB, MODELS_DIR, REPO, make_png
 
-DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
+DLL = Path(os.environ.get("CI_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
 MODELS = MODELS_DIR
 
 needs_dll = pytest.mark.skipif(not DLL.exists(), reason="engine library not built")
@@ -25,13 +25,13 @@ OUT_DIR_NAME = "batch-(waifu2x_upconv_7_art)-n0-2.0x"
 
 
 def run_dll(args, cancel_on=None):
-    """直调 iu_run_events；cancel_on(事件字典) 返回真时在该事件回调内调用 iu_request_cancel。"""
+    """直调 ci_run_events；cancel_on(事件字典) 返回真时在该事件回调内调用 ci_request_cancel。"""
     lib = ctypes.CDLL(str(DLL))
-    lib.iu_run_events.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
+    lib.ci_run_events.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
                                   LINE_CB, LINE_CB, LINE_CB, ctypes.c_void_p]
-    lib.iu_run_events.restype = ctypes.c_int
-    lib.iu_request_cancel.argtypes = []
-    lib.iu_request_cancel.restype = None
+    lib.ci_run_events.restype = ctypes.c_int
+    lib.ci_request_cancel.argtypes = []
+    lib.ci_request_cancel.restype = None
 
     events, out_lines, err_lines = [], [], []
 
@@ -39,7 +39,7 @@ def run_dll(args, cancel_on=None):
         ev = json.loads(line.decode("utf-8"))
         events.append(ev)
         if cancel_on is not None and cancel_on(ev):
-            lib.iu_request_cancel()
+            lib.ci_request_cancel()
 
     def on_out(line, _user):
         out_lines.append(line.decode("utf-8", "replace"))
@@ -51,7 +51,7 @@ def run_dll(args, cancel_on=None):
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
     argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
-    rc = lib.iu_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
+    rc = lib.ci_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, events, out_lines, err_lines
 
 
@@ -81,7 +81,7 @@ def test_cancel_after_first_file_done(workdir):
     assert not (out / "c.png").exists()
 
     # 无残留临时文件；输入不被删除
-    assert list(workdir.rglob("*.iu-tmp")) == []
+    assert list(workdir.rglob("*.ci-tmp")) == []
     for name in ("a.png", "b.png", "c.png"):
         assert (folder / name).exists()
 

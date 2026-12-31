@@ -1,4 +1,4 @@
-"""工单 04：alpha 透明通道"""
+"""alpha 透明通道"""
 import pytest
 from PIL import Image
 
@@ -98,7 +98,7 @@ def test_no_alpha_no_regression(workdir):
     assert img.mode == "RGB"
 
 
-# ---- 工单 15：大图 alpha 合并缓冲悬垂指针（≥0.5MB 缓冲 free 即去提交 → 0xC0000005）----
+# ---- 大图 alpha 合并缓冲悬垂指针（≥0.5MB 缓冲 free 即去提交 → 0xC0000005）----
 
 @needs_engine
 def test_alpha_large_png_no_crash(workdir):

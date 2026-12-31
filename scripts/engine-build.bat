@@ -1,14 +1,14 @@
 @echo off
 rem Engine build entry (used by scripts/package.ps1 and manual builds).
 rem Requirements: VS2022 (C++ desktop workload + CMake component) and Vulkan SDK.
-rem Discovery order: env overrides (IU_VS_PATH / IU_CMAKE / VULKAN_SDK) -> vswhere.
+rem Discovery order: env overrides (CI_VS_PATH / CI_CMAKE / VULKAN_SDK) -> vswhere.
 rem NOTE: keep this file ASCII-only. cmd parses .bat via ANSI codepage; UTF-8
 rem       comments get misread and can swallow newlines, breaking the script.
 setlocal enabledelayedexpansion
 
 rem --- 1) locate vcvars64 ---
 set "VCVARS="
-if defined IU_VS_PATH if exist "%IU_VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%IU_VS_PATH%\VC\Auxiliary\Build\vcvars64.bat"
+if defined CI_VS_PATH if exist "%CI_VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%CI_VS_PATH%\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (
     set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
     if exist "!VSWHERE!" for /f "usebackq delims=" %%i in (`"!VSWHERE!" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%i\VC\Auxiliary\Build\vcvars64.bat"
@@ -16,20 +16,20 @@ if not defined VCVARS (
 if not defined VCVARS (
     echo [engine-build] ERROR: cannot find vcvars64.bat
     echo [engine-build] Install VS2022 with the "Desktop development with C++" workload,
-    echo [engine-build] or set env var IU_VS_PATH to your VS installation directory.
+    echo [engine-build] or set env var CI_VS_PATH to your VS installation directory.
     exit /b 1
 )
 set "VSDIR=!VCVARS:\VC\Auxiliary\Build\vcvars64.bat=!"
 
 rem --- 2) locate cmake ---
 set "CMAKE="
-if defined IU_CMAKE if exist "%IU_CMAKE%" set "CMAKE=%IU_CMAKE%"
+if defined CI_CMAKE if exist "%CI_CMAKE%" set "CMAKE=%CI_CMAKE%"
 if not defined CMAKE if exist "!VSDIR!\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" set "CMAKE=!VSDIR!\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 if not defined CMAKE for /f "delims=" %%i in ('where cmake 2^>nul') do if not defined CMAKE set "CMAKE=%%i"
 if not defined CMAKE (
     echo [engine-build] ERROR: cannot find cmake.exe
     echo [engine-build] Install the "C++ CMake tools" component in VS, add cmake to PATH,
-    echo [engine-build] or set env var IU_CMAKE to the full cmake.exe path.
+    echo [engine-build] or set env var CI_CMAKE to the full cmake.exe path.
     exit /b 1
 )
 

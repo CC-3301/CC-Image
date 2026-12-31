@@ -20,7 +20,7 @@ option(USE_SYSTEM_NCNN "build with system libncnn" OFF)
 find_package(Threads)
 find_package(Vulkan REQUIRED)
 
-# 可执行文件与 iu_engine 始终同目录（构建与发布布局相同）：非 MSVC 用 $ORIGIN，
+# 可执行文件与 ci_engine 始终同目录（构建与发布布局相同）：非 MSVC 用 $ORIGIN，
 # 复制 exe+so 到任意目录也能直接运行（test_models 的布局用例依赖这一点）
 if(NOT MSVC)
     set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
@@ -28,7 +28,7 @@ if(NOT MSVC)
 endif()
 
 # shader 源码内嵌为头文件（ncnn 运行时编译 GLSL -> SPIRV）
-macro(image_upscale_add_shader SHADER_SRC)
+macro(cc_image_add_shader SHADER_SRC)
     get_filename_component(SHADER_SRC_NAME_WE ${SHADER_SRC} NAME_WE)
     set(SHADER_COMP_HEADER ${CMAKE_CURRENT_BINARY_DIR}/${SHADER_SRC_NAME_WE}.comp.hex.h)
 
@@ -216,23 +216,23 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/third_party/libjpeg-turbo/CMak
     message(FATAL_ERROR "libjpeg-turbo submodule missing! run: git submodule update --init --recursive")
 endif()
 include(ExternalProject)
-set(IU_JPEG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/engine/third_party/libjpeg-turbo")
-set(IU_JPEG_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-build")
-set(IU_JPEG_INSTALL_DIR "${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-install")
+set(CI_JPEG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/engine/third_party/libjpeg-turbo")
+set(CI_JPEG_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-build")
+set(CI_JPEG_INSTALL_DIR "${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-install")
 if(MSVC)
     # 与主工程一致的静态 CRT（/MT）
-    set(IU_JPEG_LIB "${IU_JPEG_INSTALL_DIR}/lib/jpeg-static.lib")
-    set(IU_JPEG_RUNTIME_ARGS
+    set(CI_JPEG_LIB "${CI_JPEG_INSTALL_DIR}/lib/jpeg-static.lib")
+    set(CI_JPEG_RUNTIME_ARGS
         -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
         -DCMAKE_POLICY_DEFAULT_CMP0091=NEW)
 else()
-    set(IU_JPEG_LIB "${IU_JPEG_INSTALL_DIR}/lib/libjpeg.a")
-    set(IU_JPEG_RUNTIME_ARGS)
+    set(CI_JPEG_LIB "${CI_JPEG_INSTALL_DIR}/lib/libjpeg.a")
+    set(CI_JPEG_RUNTIME_ARGS)
 endif()
-ExternalProject_Add(iu_libjpeg_turbo
-    SOURCE_DIR "${IU_JPEG_SRC_DIR}"
-    BINARY_DIR "${IU_JPEG_BUILD_DIR}"
-    INSTALL_DIR "${IU_JPEG_INSTALL_DIR}"
+ExternalProject_Add(ci_libjpeg_turbo
+    SOURCE_DIR "${CI_JPEG_SRC_DIR}"
+    BINARY_DIR "${CI_JPEG_BUILD_DIR}"
+    INSTALL_DIR "${CI_JPEG_INSTALL_DIR}"
     CMAKE_ARGS
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_GENERATOR=${CMAKE_GENERATOR}
@@ -242,36 +242,36 @@ ExternalProject_Add(iu_libjpeg_turbo
         -DWITH_TOOLS=OFF
         -DWITH_TESTS=OFF
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-        -DCMAKE_INSTALL_PREFIX=${IU_JPEG_INSTALL_DIR}
-        ${IU_JPEG_RUNTIME_ARGS}
-    BUILD_BYPRODUCTS "${IU_JPEG_LIB}"
+        -DCMAKE_INSTALL_PREFIX=${CI_JPEG_INSTALL_DIR}
+        ${CI_JPEG_RUNTIME_ARGS}
+    BUILD_BYPRODUCTS "${CI_JPEG_LIB}"
     UPDATE_COMMAND ""
     TEST_COMMAND "")
-file(MAKE_DIRECTORY "${IU_JPEG_INSTALL_DIR}/include")
-add_library(iu_jpeg STATIC IMPORTED GLOBAL)
-set_target_properties(iu_jpeg PROPERTIES
-    IMPORTED_LOCATION "${IU_JPEG_LIB}"
-    INTERFACE_INCLUDE_DIRECTORIES "${IU_JPEG_INSTALL_DIR}/include")
-add_dependencies(iu_jpeg iu_libjpeg_turbo)
+file(MAKE_DIRECTORY "${CI_JPEG_INSTALL_DIR}/include")
+add_library(ci_jpeg STATIC IMPORTED GLOBAL)
+set_target_properties(ci_jpeg PROPERTIES
+    IMPORTED_LOCATION "${CI_JPEG_LIB}"
+    INTERFACE_INCLUDE_DIRECTORIES "${CI_JPEG_INSTALL_DIR}/include")
+add_dependencies(ci_jpeg ci_libjpeg_turbo)
 
 # ---- 引擎 exe ----
-image_upscale_add_shader(engine/src/waifu2x_preproc.comp)
-image_upscale_add_shader(engine/src/waifu2x_postproc.comp)
-image_upscale_add_shader(engine/src/waifu2x_preproc_tta.comp)
-image_upscale_add_shader(engine/src/waifu2x_postproc_tta.comp)
-image_upscale_add_shader(engine/src/realcugan_preproc.comp)
-image_upscale_add_shader(engine/src/realcugan_postproc.comp)
-image_upscale_add_shader(engine/src/realcugan_4x_postproc.comp)
-image_upscale_add_shader(engine/src/realcugan_preproc_tta.comp)
-image_upscale_add_shader(engine/src/realcugan_postproc_tta.comp)
-image_upscale_add_shader(engine/src/realcugan_4x_postproc_tta.comp)
-image_upscale_add_shader(engine/src/realesrgan_preproc.comp)
-image_upscale_add_shader(engine/src/realesrgan_postproc.comp)
-image_upscale_add_shader(engine/src/realesrgan_preproc_tta.comp)
-image_upscale_add_shader(engine/src/realesrgan_postproc_tta.comp)
+cc_image_add_shader(engine/src/waifu2x_preproc.comp)
+cc_image_add_shader(engine/src/waifu2x_postproc.comp)
+cc_image_add_shader(engine/src/waifu2x_preproc_tta.comp)
+cc_image_add_shader(engine/src/waifu2x_postproc_tta.comp)
+cc_image_add_shader(engine/src/realcugan_preproc.comp)
+cc_image_add_shader(engine/src/realcugan_postproc.comp)
+cc_image_add_shader(engine/src/realcugan_4x_postproc.comp)
+cc_image_add_shader(engine/src/realcugan_preproc_tta.comp)
+cc_image_add_shader(engine/src/realcugan_postproc_tta.comp)
+cc_image_add_shader(engine/src/realcugan_4x_postproc_tta.comp)
+cc_image_add_shader(engine/src/realesrgan_preproc.comp)
+cc_image_add_shader(engine/src/realesrgan_postproc.comp)
+cc_image_add_shader(engine/src/realesrgan_preproc_tta.comp)
+cc_image_add_shader(engine/src/realesrgan_postproc_tta.comp)
 
-# ---- 引擎核心（DLL，工单 27）：GUI 进程内 P/Invoke 调用；随发布分发 ----
-add_library(iu_engine SHARED
+# ---- 引擎核心（DLL）：GUI 进程内 P/Invoke 调用；随发布分发 ----
+add_library(ci_engine SHARED
     engine/src/engine_core.cpp
     engine/src/waifu2x.cpp
     engine/src/realcugan.cpp
@@ -279,18 +279,18 @@ add_library(iu_engine SHARED
     ${SHADER_SPV_HEX_FILES}
 )
 
-target_compile_definitions(iu_engine PRIVATE IU_ENGINE_BUILDING)
+target_compile_definitions(ci_engine PRIVATE CI_ENGINE_BUILDING)
 
-target_include_directories(iu_engine PRIVATE
+target_include_directories(ci_engine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/src
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/third_party/libwebp/src
 )
 
-target_compile_options(iu_engine PRIVATE
+target_compile_options(ci_engine PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/utf-8>
 )
 
-# ---- 测试缝 CLI 薄壳（工单 27）：仅自动化测试用，不随发布分发 ----
+# ---- 测试缝 CLI 薄壳：仅自动化测试用，不随发布分发 ----
 add_executable(cc-image
     engine/src/main.cpp
 )
@@ -303,31 +303,31 @@ target_compile_options(cc-image PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/utf-8>
 )
 
-option(IU_ENABLE_ASAN "对本项目两个目标启用 AddressSanitizer（不含 third_party）" OFF)
-if(IU_ENABLE_ASAN)
+option(CI_ENABLE_ASAN "对本项目两个目标启用 AddressSanitizer（不含 third_party）" OFF)
+if(CI_ENABLE_ASAN)
     # 必须用 target_* 形式：add_compile_options / add_link_options 只影响其之后创建的目标，
-    # 而 iu_engine 与 cc-image 都在本块之前就已创建（原实现等于开关空转）
+    # 而 ci_engine 与 cc-image 都在本块之前就已创建（原实现等于开关空转）
     # 注意：ASAN 与静态 CRT（/MT）不兼容，需要时另行调整
-    foreach(_iu_tgt iu_engine cc-image)
-        target_compile_options(${_iu_tgt} PRIVATE
+    foreach(_ci_tgt ci_engine cc-image)
+        target_compile_options(${_ci_tgt} PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/fsanitize=address>
             $<$<CXX_COMPILER_ID:GNU,Clang>:-fsanitize=address>)
-        target_link_options(${_iu_tgt} PRIVATE
+        target_link_options(${_ci_tgt} PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/fsanitize=address>
             $<$<CXX_COMPILER_ID:GNU,Clang>:-fsanitize=address>)
     endforeach()
 endif()
 
-target_link_libraries(iu_engine PRIVATE
+target_link_libraries(ci_engine PRIVATE
     ncnn
     webp
     sharpyuv
-    iu_jpeg
+    ci_jpeg
     Threads::Threads
     # StrCmpLogicalW（序列化重命名的排序口径 = 资源管理器的自然序）在 shlwapi 里
     $<$<CXX_COMPILER_ID:MSVC>:shlwapi>
 )
 
 target_link_libraries(cc-image PRIVATE
-    iu_engine
+    ci_engine
 )

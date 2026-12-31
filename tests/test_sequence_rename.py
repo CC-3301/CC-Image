@@ -167,7 +167,7 @@ def test_output_goes_through_a_temp_file_then_rename(workdir):
 
 @needs_engine
 def test_rename_failure_keeps_the_temp_file_and_logs_its_path(workdir):
-    """改名失败（目标路径被一个目录占住）：退出码 3、目标保持原样、完整产物留在 `<目标名>.iu-tmp`
+    """改名失败（目标路径被一个目录占住）：退出码 3、目标保持原样、完整产物留在 `<目标名>.ci-tmp`
 
     编码与写盘都已成功，失败只发生在改名；此时临时文件就是完整产物，不清掉它 —— stderr 记下
     完整路径供手工恢复。
@@ -183,12 +183,12 @@ def test_rename_failure_keeps_the_temp_file_and_logs_its_path(workdir):
     assert (folder / "001.png").is_dir()
     assert not list((folder / "001.png").iterdir())
 
-    tmp = folder / "001.png.iu-tmp"
+    tmp = folder / "001.png.ci-tmp"
     assert str(tmp) in p.stderr  # 临时文件的完整路径写进日志
     with Image.open(tmp) as img:
         img.load()
         assert img.size == (128, 128)
-    assert sorted(x.name for x in folder.iterdir()) == ["001.png", "001.png.iu-tmp", "a.png"]
+    assert sorted(x.name for x in folder.iterdir()) == ["001.png", "001.png.ci-tmp", "a.png"]
 
 
 @needs_engine
@@ -202,7 +202,7 @@ def test_sequence_with_delete_input_keeps_product_and_drops_source(workdir):
     assert p.returncode == 0, p.stderr
     assert sorted(x.name for x in folder.iterdir()) == ["001.jpg"]
     assert Image.open(folder / "001.jpg").size == (128, 128)
-    assert not [x for x in folder.iterdir() if ".iu-tmp" in x.name]  # 改名成功后不留临时文件
+    assert not [x for x in folder.iterdir() if ".ci-tmp" in x.name]  # 改名成功后不留临时文件
 
 
 @needs_engine

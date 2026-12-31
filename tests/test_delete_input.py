@@ -88,7 +88,7 @@ def test_delete_input_is_off_without_the_flag(workdir):
 
 @needs_engine
 def test_delete_input_skipped_when_output_is_the_input_path(workdir):
-    """产物与输入同路径（关后缀段 + 同格式 = 原地覆盖，工单 58）：跳过删除
+    """产物与输入同路径（关后缀段 + 同格式 = 原地覆盖）：跳过删除
 
     删掉的就是刚写出的产物 —— 若真删了，A.png 会彻底消失（既是源图也是产物）。
     """
@@ -184,7 +184,7 @@ def test_delete_input_matches_full_name_not_stem(workdir):
 def test_delete_input_failure_keeps_source_and_reports_io_error(workdir):
     """删源文件本身失败（文件被别的进程占用）→ 源图保留、产物已写出、以 IO 错误码 3 收场
 
-    r3 评审 P2 补的覆盖：删除失败分支（log 为 `cannot delete input` + io_failures++）此前只在票面声明。
+    r3 评审 P2 补的覆盖：删除失败分支（log 为 `cannot delete input` + io_failures++）此前只在说明中声明。
     造法：以 share mode = READ|WRITE（不含 DELETE）持有源文件 —— 读得到、写不得删；
     引擎先写出产物（-f jpg，目标 A.jpg），随后 _wremove 被拒。
     """
@@ -206,7 +206,7 @@ def test_delete_input_failure_keeps_source_and_reports_io_error(workdir):
 
 @needs_engine
 def test_delete_input_runs_before_rename_and_keeps_the_temp_file(workdir):
-    """删源在改名之前：改名失败时源图已删，完整产物留在 `<目标名>.iu-tmp` 里，退出码 3
+    """删源在改名之前：改名失败时源图已删，完整产物留在 `<目标名>.ci-tmp` 里，退出码 3
 
     目标文件被独占持有 → 写临时文件成功、删源成功、改名成目标被拒。先删后改的代价是源图没了，
     但产物已完整写进临时文件（路径写进日志），不会两头空。
@@ -224,14 +224,14 @@ def test_delete_input_runs_before_rename_and_keeps_the_temp_file(workdir):
     assert p.returncode == 3, (p.returncode, p.stderr)
     assert not inp.exists()  # 删源先于改名，改名失败不回滚
     assert "cannot write output" in p.stderr, p.stderr
-    tmp = folder / "A.jpg.iu-tmp"
+    tmp = folder / "A.jpg.ci-tmp"
     assert str(tmp) in p.stderr  # 临时文件的完整路径写进日志
     assert Image.open(tmp).size == (128, 128)
 
 
 @needs_engine
 def test_write_failure_keeps_source_and_leaves_no_temp_file(workdir):
-    """写盘失败（临时名被一个目录占住）：源图仍在、退出码 3、目录里不留 `.iu-tmp`
+    """写盘失败（临时名被一个目录占住）：源图仍在、退出码 3、目录里不留 `.ci-tmp`
 
     删源在写盘成功之后：写盘没成功就不删源，源图原样保留；写盘失败分支负责清掉临时文件
     （这里是占位目录，引擎删得掉就自己删，删不掉由本用例收尾后再断言没留下东西）。
@@ -240,7 +240,7 @@ def test_write_failure_keeps_source_and_leaves_no_temp_file(workdir):
     folder.mkdir()
     inp = folder / "A.png"
     make_png(inp)
-    blocker = folder / "A.jpg.iu-tmp"
+    blocker = folder / "A.jpg.ci-tmp"
     blocker.mkdir()  # 占住临时名，让 _wfopen(..., L"wb") 必然失败
 
     p = run_engine(["-i", inp, "-f", "jpg", "-g", "-1", "--no-rename", "--delete-input"])
@@ -250,4 +250,4 @@ def test_write_failure_keeps_source_and_leaves_no_temp_file(workdir):
     assert p.returncode == 3, (p.returncode, p.stderr)
     assert "cannot write output" in p.stderr, p.stderr
     assert inp.exists()  # 写盘失败，删源那一步根本没走到
-    assert not [x for x in folder.iterdir() if ".iu-tmp" in x.name]
+    assert not [x for x in folder.iterdir() if ".ci-tmp" in x.name]

@@ -7,19 +7,19 @@
 #include <setjmp.h>
 #include <jpeglib.h>
 
-struct IuJpegErrorMgr
+struct CiJpegErrorMgr
 {
     struct jpeg_error_mgr pub;
     jmp_buf jump;
 };
 
-static void iu_jpeg_error_exit(j_common_ptr cinfo)
+static void ci_jpeg_error_exit(j_common_ptr cinfo)
 {
-    IuJpegErrorMgr* err = (IuJpegErrorMgr*)cinfo->err;
+    CiJpegErrorMgr* err = (CiJpegErrorMgr*)cinfo->err;
     longjmp(err->jump, 1);
 }
 
-static void iu_jpeg_output_message(j_common_ptr)
+static void ci_jpeg_output_message(j_common_ptr)
 {
 }
 
@@ -29,13 +29,13 @@ static bool jpeg_encode_rgb(const unsigned char* rgb, int w, int h, int quality,
                             unsigned char** outbuf, unsigned long* outsize)
 {
     jpeg_compress_struct cinfo;
-    IuJpegErrorMgr jerr;
+    CiJpegErrorMgr jerr;
     unsigned char* volatile buf = NULL;
     unsigned long size = 0;
 
     cinfo.err = jpeg_std_error(&jerr.pub);
-    jerr.pub.error_exit = iu_jpeg_error_exit;
-    jerr.pub.output_message = iu_jpeg_output_message;
+    jerr.pub.error_exit = ci_jpeg_error_exit;
+    jerr.pub.output_message = ci_jpeg_output_message;
     if (setjmp(jerr.jump))
     {
         jpeg_destroy_compress(&cinfo);

@@ -1,6 +1,6 @@
-# 【历史存档，勿运行】工单 06 的一次性迁移脚本：目标是 main.cpp 时代的代码（已并入 engine_core.cpp）。
+# 【历史存档，勿运行】一次性迁移脚本：目标是 main.cpp 时代的代码（已并入 engine_core.cpp）。
 # 现在跑只会静默 no-op（replace 锚点已不存在）却仍打印 "patches applied"，保留仅供追溯。
-# 工单 06：AUTO 降噪（估计器 + CLI/命名集成）
+# AUTO 降噪（估计器 + CLI/命名集成）
 import re
 
 P = "engine/src/main.cpp"
@@ -8,7 +8,7 @@ t = open(P, encoding="utf-8").read()
 
 # 1) 估计器（插在 widen 助手之后）
 estimator = '''
-// 伪影启发式估计（工单 06）：JPEG 块效应差分 → 规范降噪档位（0=无 1=低 2=中 3=高）
+// 伪影启发式估计：JPEG 块效应差分 → 规范降噪档位（0=无 1=低 2=中 3=高）
 // 仅看亮度近似（R 通道）以保持确定性；降采样限速
 static int estimate_denoise_level(const unsigned char* rgb, int w, int h)
 {
@@ -92,8 +92,8 @@ t = t.replace('''            std::wstring d = argv[++i];
                 fprintf(stderr, "invalid --denoise level (auto/none/low/mid/high)\\n");
                 return EXIT_PARAM;
             }''')
-t = t.replace("    int denoise_level = 0; // 0=无 1=低 2=中 3=高（AUTO 在工单 06）",
-              "    int denoise_level = 0; // 0=无 1=低 2=中 3=高\n    bool denoise_auto = false; // AUTO：按文件伪影估计自动选档（工单 06）")
+t = t.replace("    int denoise_level = 0; // 0=无 1=低 2=中 3=高（AUTO 自动选档）",
+              "    int denoise_level = 0; // 0=无 1=低 2=中 3=高\n    bool denoise_auto = false; // AUTO：按文件伪影估计自动选档")
 
 # 3) AUTO 前置校验：模型须支持至少一个非 none 档位（在模型查找后）
 anchor2 = '''    if (mi->denoise.find(denoise_level) == mi->denoise.end())
@@ -160,4 +160,4 @@ t = t.replace("""                     const std::wstring& scale_seg, int tilesiz
 t = t.replace("scale_seg, tilesize, verbose);", "scale_seg, tilesize, denoise_auto, verbose);")
 
 open(P, "w", encoding="utf-8", newline="\n").write(t)
-print("ticket 06 patches applied")
+print("patches applied")

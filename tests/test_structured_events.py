@@ -1,6 +1,6 @@
 """结构化事件：DLL 直调缝断言事件字段
 
-iu_run_events 经事件回调输出固定字段的 UTF-8 JSON 事件：
+ci_run_events 经事件回调输出固定字段的 UTF-8 JSON 事件：
 progress / file_done / file_skipped / file_failed / task_done / error。
 失败带稳定错误码；事件模式下由事件承载的结果行不再经行回调输出。
 """
@@ -14,7 +14,7 @@ from PIL import Image
 
 from conftest import ENGINE_LIB, MODELS_DIR, REPO, make_png
 
-DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
+DLL = Path(os.environ.get("CI_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
 MODELS = MODELS_DIR
 
 needs_dll = pytest.mark.skipif(not DLL.exists(), reason="engine library not built")
@@ -23,11 +23,11 @@ LINE_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
 
 
 def run_events(args):
-    """直调 iu_run_events；返回 (退出码, 事件列表, stdout 行列表, stderr 行列表)。"""
+    """直调 ci_run_events；返回 (退出码, 事件列表, stdout 行列表, stderr 行列表)。"""
     lib = ctypes.CDLL(str(DLL))
-    lib.iu_run_events.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
+    lib.ci_run_events.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p),
                                   LINE_CB, LINE_CB, LINE_CB, ctypes.c_void_p]
-    lib.iu_run_events.restype = ctypes.c_int
+    lib.ci_run_events.restype = ctypes.c_int
     events, out_lines, err_lines = [], [], []
 
     def on_event(line, _user):
@@ -43,7 +43,7 @@ def run_events(args):
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
     argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
-    rc = lib.iu_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
+    rc = lib.ci_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, events, out_lines, err_lines
 
 

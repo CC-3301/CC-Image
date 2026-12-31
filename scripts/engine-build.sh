@@ -3,15 +3,15 @@
 #
 # 依赖：cmake(>=3.16)、ninja、C++17 编译器（gcc/clang）、Vulkan 开发头文件。
 #   按发行版安装，例如 Debian/Ubuntu：sudo apt install cmake ninja-build libvulkan-dev
-# 可覆盖的环境变量：IU_CMAKE（cmake 路径）、IU_NINJA（ninja 路径）、IU_BUILD_DIR（构建目录）。
+# 可覆盖的环境变量：CI_CMAKE（cmake 路径）、CI_NINJA（ninja 路径）、CI_BUILD_DIR（构建目录）。
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CMAKE="${IU_CMAKE:-cmake}"
-BUILD_DIR="${IU_BUILD_DIR:-$REPO/bld}"
+CMAKE="${CI_CMAKE:-cmake}"
+BUILD_DIR="${CI_BUILD_DIR:-$REPO/bld}"
 
 if ! command -v "$CMAKE" >/dev/null 2>&1; then
-    echo "[engine-build] ERROR: cmake not found (install cmake or set IU_CMAKE)" >&2
+    echo "[engine-build] ERROR: cmake not found (install cmake or set CI_CMAKE)" >&2
     exit 1
 fi
 if ! command -v ninja >/dev/null 2>&1; then

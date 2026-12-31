@@ -1,4 +1,4 @@
-# realesr-general-x4v3 → ncnn 转换（工单 03）
+# realesr-general-x4v3 → ncnn 转换
 # 架构定义移植自 xinntao/Real-ESRGAN (BSD-3) srvgg_arch.py；
 # base/wdn 按官方 DNI 插值生成 无/低/中/高 四个降噪变体，pnnx 逐个转 ncnn。
 import os

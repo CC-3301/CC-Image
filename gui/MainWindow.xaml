@@ -1,4 +1,4 @@
-<!-- 工单 31：Title 运行时以 csproj 版本号重设，此处为设计器回退值 -->
+<!-- Title 运行时以 csproj 版本号重设，此处为设计器回退值 -->
 <!-- 默认高度 734、最小高度 644；默认宽度 1200、最小宽度 1000（右栏输入列表固定宽 260） -->
 <Window x:Class="CcImageGui.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -10,7 +10,7 @@
         Deactivated="OnDeactivated"
         SizeChanged="OnWindowSizeChanged">
     <Window.Resources>
-        <!-- 工单 12：经典主题下控件文字默认顶对齐，显式垂直居中，不依赖系统主题 -->
+        <!-- 经典主题下控件文字默认顶对齐，显式垂直居中，不依赖系统主题 -->
         <Style TargetType="ComboBox">
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Height" Value="28"/>
@@ -53,24 +53,24 @@
             </DockPanel>
         </GroupBox>
 
-        <!-- 模型（工单 21：A-Z 排序 / 不再显示类型与架构；v0.2.4 移除"现有模型："前缀）
-             工单 51：「降采样方式」从「降噪与输出」行挪到此处，与模型下拉同行
-             工单 42 实测："Catmull-Rom"在 100px 下被裁；实测控件自身开销 28px + 文字 76.1px（微软雅黑 UI 12px）= 104.1px，
-             故下拉宽度定为 106px（115 嫌宽、100 裁字）；工单 67：标签左 margin 16 → 20（统一口径，
+        <!-- 模型（A-Z 排序 / 不再显示类型与架构；v0.2.4 移除"现有模型："前缀）
+             「降采样方式」从「降噪与输出」行挪到此处，与模型下拉同行
+             实测："Catmull-Rom"在 100px 下被裁；实测控件自身开销 28px + 文字 76.1px（微软雅黑 UI 12px）= 104.1px，
+             故下拉宽度定为 106px（115 嫌宽、100 裁字）；标签左 margin 16 → 20（统一口径，
              最小宽度 1000 下左栏内容可用宽 696px（口径见「降噪与输出」注释）→ 不换行 -->
         <GroupBox x:Name="ModelGroup" Grid.Row="1" Header="模型" Padding="8" Margin="0,0,0,8">
             <WrapPanel>
                 <ComboBox x:Name="ModelBox" Width="320" SelectionChanged="OnModelChanged"/>
                 <TextBlock Text="降采样方式：" VerticalAlignment="Center" Margin="20,0,0,0"/>
-                <!-- 工单 42：缩小路径的重采样滤镜（默认 Lanczos）；工单 43：放大不再插值，改由模型多轮完成 -->
+                <!-- 缩小路径的重采样滤镜（默认 Lanczos）；放大不再插值，改由模型多轮完成 -->
                 <ComboBox x:Name="DownFilterBox" Width="106"/>
             </WrapPanel>
         </GroupBox>
 
-        <!-- 工单 67：间距统一到「尺寸模式」口径 —— 组内「标签 → 其控件」紧贴（0px，单选按钮后 6px），
+        <!-- 间距统一到「尺寸模式」口径 —— 组内「标签 → 其控件」紧贴（0px，单选按钮后 6px），
              组与组之间 20px（一律由**下一组的标签**承担左 margin，旧写法是给上一控件写右 margin）。
              渲染像素与旧写法等价（6+20 = 26 不变），只是全仓库只剩一种表达方式。
-             工单 53：两个单选文案写全「指定宽度 / 指定高度」（各 +1 字 = +12px）。
+             两个单选文案写全「指定宽度 / 指定高度」（各 +1 字 = +12px）。
              行宽约束同下方「降噪与输出」注释：最小宽度 1000 下左栏内容可用宽 696px，本行单行不换行。 -->
         <GroupBox x:Name="SizeModeGroup" Grid.Row="2" Header="尺寸模式" Padding="8" Margin="0,0,0,8">
             <WrapPanel>
@@ -86,9 +86,9 @@
             </WrapPanel>
         </GroupBox>
 
-        <!-- 降噪 + 输出（工单 67：「添加扩展名」已随新开关挪到下一栏「文件处理」，本栏只剩三组）
+        <!-- 降噪 + 输出（「添加扩展名」已随新开关挪到下一栏「文件处理」，本栏只剩三组）
              v0.2.4：整体一行不换行（维护者定案，用 StackPanel 非 WrapPanel）
-             工单 67 间距口径：组内「标签 → 其控件」0px；组与组之间 20px，一律由**下一组的标签**
+             间距口径：组内「标签 → 其控件」0px；组与组之间 20px，一律由**下一组的标签**
                承担左 margin；“该模型不支持降噪”提示占 6px 且在两组之间 —— 提示可见时
                （digital-art-4x，最坏情况）间隔与提示隐藏时**同为 20px**，不再出现「6px 粘在一起」
                （旧写法：降噪控件右 margin 6 + 提示右 margin 16，提示隐藏时降噪与输出格式只隔 6px）
@@ -100,7 +100,7 @@
             <StackPanel Orientation="Horizontal">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="降噪：" VerticalAlignment="Center"/>
-                    <!-- 工单 49：档位默认值与记忆：齐备档位（无/低/中/高）共用一份记忆、默认「自动」；
+                    <!-- 档位默认值与记忆：齐备档位（无/低/中/高）共用一份记忆、默认「自动」；
                          不齐档位（如 realcugan-pro = 无/高）各自独立记忆、默认最高可用档；
                          不支持降噪的模型灰置固定「无」；项集由 ModelEntry.DenoiseLevels 按模型能力筛选，
                          标签文案来自 SettingsStore.DenoiseLabels -->
@@ -110,13 +110,13 @@
                 </StackPanel>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="输出格式：" VerticalAlignment="Center" Margin="20,0,0,0"/>
-                    <!-- 工单 71：输出格式多了「与输入格式相同」一项，项由 SettingsStore.OutputFormatLabels
-                         单一来源填充（工单 41/42 惯例），本 XAML 不写死项 -->
+                    <!-- 输出格式多了「与输入格式相同」一项，项由 SettingsStore.OutputFormatLabels
+                         单一来源填充（既有惯例），本 XAML 不写死项 -->
                     <ComboBox x:Name="FormatBox" Width="118"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="输出质量：" VerticalAlignment="Center" Margin="20,0,0,0"/>
-                    <!-- 工单 13 → v0.2.4：去滑条，仅手动输入（0-100），非法输入失焦回退 -->
+                    <!-- v0.2.4：去滑条，仅手动输入（0-100），非法输入失焦回退 -->
                     <TextBox x:Name="QualityInput" Width="48" Text="90"
                              TextChanged="OnQualityInputChanged" LostFocus="OnQualityInputLostFocus"/>
                 </StackPanel>
@@ -190,7 +190,7 @@
                       VerticalAlignment="Center" ResizeBehavior="PreviousAndNext"
                       Background="Transparent"/>
         <GroupBox Grid.Row="8" Header="日志" Padding="4" MinHeight="80">
-            <!-- 工单 34：日志文本显式顶对齐；工单 35：字体继承全局默认（与其余 UI 同源，中文为微软雅黑），字号 16（v0.2.4 由 14 上调） -->
+            <!-- 日志文本显式顶对齐；字体继承全局默认（与其余 UI 同源，中文为微软雅黑），字号 16（v0.2.4 由 14 上调） -->
             <TextBox x:Name="LogBox" FontSize="16" VerticalContentAlignment="Top"
                      IsReadOnly="True" TextWrapping="Wrap"
                      VerticalScrollBarVisibility="Auto" Background="White"/>

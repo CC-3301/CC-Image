@@ -1,4 +1,4 @@
-"""Real-CUGAN pro 的输入/输出仿射归一化（工单 40）
+"""Real-CUGAN pro 的输入/输出仿射归一化
 
 官方 Real-CUGAN 对 **pro 系权重**（`weights_pro/*.pth` → models-pro / models-nose）在
 pytorch 侧做了仿射归一化（upcunet_v3.py 的 `np2tensor` / `forward`）：
@@ -6,7 +6,7 @@ pytorch 侧做了仿射归一化（upcunet_v3.py 的 `np2tensor` / `forward`）�
     np2tensor:  x/255 * 0.7 + 0.15          （[0,1] → [0.15, 0.85]）
     forward:    (y - 0.15) * 255 / 0.7
 
-nihui 的 ncnn 移植漏了这对变换（上游 issue #52，至今未修），本项目引擎此前照搬该移植，
+nihui 的 ncnn 移植漏了这对变换（上游至今未修），本项目引擎此前照搬该移植，
 于是 pro 权重实际运行在训练分布之外：普通内容上看不出（网络近似仿射等变，两次变换近似相消），
 但遇到高对比网点类内容会整幅崩成彩色噪声。
 

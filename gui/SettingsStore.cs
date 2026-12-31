@@ -3,7 +3,7 @@ using System.Text;
 
 namespace CcImageGui;
 
-// ---- 工单 14：setting.ini 读写（exe 同目录，Windows ini 风格，对齐 waifu2x-caffe） ----
+// ---- setting.ini 读写（exe 同目录，Windows ini 风格，对齐 waifu2x-caffe） ----
 public class SettingsStore
 {
     public string ModelId = "";
@@ -11,15 +11,15 @@ public class SettingsStore
     public int Scale;                  // 倍率模式的倍数值（如 2）；0 = 无记录
     public int ScaleWidth;             // 指定宽值；0 = 无记录
     public int ScaleHeight;
-    // 工单 71：输出格式 token（默认 JPG；"same" = 逐文件跟随输入格式）
+    // 输出格式 token（默认 JPG；"same" = 逐文件跟随输入格式）
     public string OutputExt = OutputFormatTokens[DefaultOutputFormatIndex];
     public int OutputQuality = -1;     // -1 = 无记录
-    // 工单 42：降采样滤镜 token（lanczos/catmullrom/bicubic/box；界面 Bicubic 的核是 Mitchell-Netravali）；
-    // 默认项见 DefaultDownFilterIndex（工单 59）
+    // 降采样滤镜 token（lanczos/catmullrom/bicubic/box；界面 Bicubic 的核是 Mitchell-Netravali）；
+    // 默认项见 DefaultDownFilterIndex
     public string DownFilter = DownFilterTokens[DefaultDownFilterIndex];
     // 添加后缀四态 token（both/folder/file/none）：段落在输出文件夹名上还是产物文件名上
     public string AddSuffix = DefaultAddSuffixToken;
-    // 工单 69：产物写盘成功后是否删除输入文件（true = 开；setting.ini 键 LastDeleteInput）
+    // 产物写盘成功后是否删除输入文件（true = 开；setting.ini 键 LastDeleteInput）
     public bool DeleteInput = DefaultDeleteInput;
     // 序列化重命名开关（true = 开；setting.ini 键 LastSeqRename）
     public bool SequenceRename = DefaultSequenceRename;
@@ -27,12 +27,12 @@ public class SettingsStore
     public FormatConvertSettings Convert = new();
     // 批量重命名窗口：字段、默认值、setting.ini 读写与校验见 BatchRenameRules
     public BatchRenameRules BatchRename = new();
-    // 工单 49：降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
+    // 降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
     // DenoiseByModel 是档位不齐的模型各自的独立槽（LastDenoise_<modelId>；无键 = 无记录 → 回退默认档）
     public int Denoise = -1;
     public Dictionary<string, int> DenoiseByModel = new();
 
-    // 工单 71：输出格式的 token ↔ 界面标签（**单一定义来源**，照 DownFilterTokens/Labels 模式；
+    // 输出格式的 token ↔ 界面标签（**单一定义来源**，照 DownFilterTokens/Labels 模式；
     // 界面项由本表填充，序号 ↔ token 只经下面两个 helper）。"same" = 逐文件跟随输入格式，
     // 产物扩展名保留输入的拼写（.jpeg 就写 .jpeg；编码器归一到 jpg）
     internal static readonly string[] OutputFormatTokens = { "jpg", "png", "webp", "same" };
@@ -52,12 +52,12 @@ public class SettingsStore
         return i >= 0 ? i : DefaultOutputFormatIndex;
     }
 
-    // 工单 42：降采样滤镜的 token ↔ 界面标签（**单一定义来源**；界面项与 setting.ini 校验共用）。
+    // 降采样滤镜的 token ↔ 界面标签（**单一定义来源**；界面项与 setting.ini 校验共用）。
     // 注意：界面 Bicubic 的核是 Mitchell-Netravali，界面 Catmull-Rom 的核是 Catmull-Rom
     internal static readonly string[] DownFilterTokens = { "lanczos", "catmullrom", "bicubic", "box" };
     internal static readonly string[] DownFilterLabels = { "Lanczos", "Catmull-Rom", "Bicubic", "Box" };
 
-    // 工单 59：「默认 Lanczos」的**单一定义来源** —— 默认项 = 表第 0 项（与引擎侧以 0 为默认一致）。
+    // 「默认 Lanczos」的**单一定义来源** —— 默认项 = 表第 0 项（与引擎侧以 0 为默认一致）。
     // 字段初值、ini 未命中回退、token 取值的越界回退、界面恢复的越界回退四处都指向它，
     // 「默认项」的字面量只此一处；界面标签的 "Lanczos"（DownFilterLabels[0]）是显示名，另一回事
     internal const int DefaultDownFilterIndex = 0;
@@ -112,7 +112,7 @@ public class SettingsStore
     internal static int AddSuffixIndexFrom(string raw)
         => Array.IndexOf(AddSuffixTokens, AddSuffixTokenFrom(raw));
 
-    // 工单 69：「删除输入文件默认关」的单一定义来源（删除不可逆，默认必须关）
+    // 「删除输入文件默认关」的单一定义来源（删除不可逆，默认必须关）
     internal const bool DefaultDeleteInput = false;
 
     // 「序列化重命名默认关」的单一定义来源（字段初值、ini 缺键/非法值回退都指向它）
@@ -127,7 +127,7 @@ public class SettingsStore
 
     internal static int SwitchIndexFrom(bool enabled) => enabled ? 0 : 1;
 
-    // 工单 49：降噪档位表（**单一定义来源**，照 DownFilterTokens/Labels 模式）——下标 = 档位 + 1
+    // 降噪档位表（**单一定义来源**，照 DownFilterTokens/Labels 模式）——下标 = 档位 + 1
     // （0 = 自动 = -1 档 …）；界面标签、setting.ini token、引擎取值三处共用
     internal static readonly string[] DenoiseLabels = { "自动", "无", "低", "中", "高" };
     internal static readonly string[] DenoiseTokens = { "auto", "none", "low", "mid", "high" };
@@ -148,17 +148,17 @@ public class SettingsStore
     // token → 档位；非法 token 返回 -2（不是合法档位，调用方据此回退默认档）
     internal static int DenoiseLevelOfToken(string token) => Array.IndexOf(DenoiseTokens, token) - 1;
 
-    // 工单 49：独立槽的键前缀（LastDenoise_<modelId>）。键名按 ini 语法回读（行内第一个 '=' 切分、
+    // 独立槽的键前缀（LastDenoise_<modelId>）。键名按 ini 语法回读（行内第一个 '=' 切分、
     // 键名去首尾空白），故只在 modelId 能原样往返时才建键
     private const string DenoiseModelKeyPrefix = "LastDenoise_";
 
-    // 工单 49：modelId 能否安全当独立槽键名（含 '=' / 换行 / 首尾空白 → 写得出读不回）。
+    // modelId 能否安全当独立槽键名（含 '=' / 换行 / 首尾空白 → 写得出读不回）。
     // Save 时跳过这类模型 → 它们的档位只在本次会话内记忆，下次启动回退默认档
     internal static bool IsDenoiseModelIdStorable(string modelId)
         => !string.IsNullOrEmpty(modelId) && modelId.Trim() == modelId
            && modelId.IndexOf('=') < 0 && modelId.IndexOf('\r') < 0 && modelId.IndexOf('\n') < 0;
 
-    // 工单 25：窗口几何（MinValue/0 = 无记录）
+    // 窗口几何（MinValue/0 = 无记录）
     public int WindowLeft = int.MinValue;
     public int WindowTop = int.MinValue;
     public int WindowWidth;
@@ -196,7 +196,7 @@ public class SettingsStore
             s.DownFilter = map.TryGetValue("LastDownFilter", out v) && Array.IndexOf(DownFilterTokens, v) >= 0 ? v : DownFilterTokens[DefaultDownFilterIndex];
             // 添加后缀：旧值 1/0 迁移成 both/none，缺键/非法值静默回退开（两者）
             s.AddSuffix = AddSuffixTokenFrom(map.TryGetValue("LastAddSuffix", out v) ? v : null);
-            // 工单 69：只认 "1" 为开，其余（缺键 / 非法值）一律回退默认**关** —— 删除不可逆，
+            // 只认 "1" 为开，其余（缺键 / 非法值）一律回退默认**关** —— 删除不可逆，
             // 不能像上面那样把任何非 "0" 的值（如 "abc"）当成开（评审 P1）
             s.DeleteInput = map.TryGetValue("LastDeleteInput", out v) ? v == "1" : DefaultDeleteInput;
             // 序列化重命名：同样只认 "1" 为开，缺键 / 非法值回退默认**关**
@@ -205,7 +205,7 @@ public class SettingsStore
             s.Convert.LoadIni(map);
             s.BatchRename.LoadIni(map);
 
-            // 工单 49：降噪记忆（全局槽缺键/非法值 → 默认「自动」；独立槽的非法条目丢弃 → 该模型回退默认档）
+            // 降噪记忆（全局槽缺键/非法值 → 默认「自动」；独立槽的非法条目丢弃 → 该模型回退默认档）
             s.Denoise = map.TryGetValue("LastDenoise", out v) ? DenoiseLevelOfToken(v) : -1;
             if (s.Denoise < -1)
                 s.Denoise = -1;
@@ -219,7 +219,7 @@ public class SettingsStore
                     s.DenoiseByModel[kv.Key[DenoiseModelKeyPrefix.Length..]] = lvl;
             }
 
-            // 工单 25：窗口几何
+            // 窗口几何
             s.WindowLeft = map.TryGetValue("LastWindowLeft", out v) && int.TryParse(v, out var nl) ? nl : int.MinValue;
             s.WindowTop = map.TryGetValue("LastWindowTop", out v) && int.TryParse(v, out var nt) ? nt : int.MinValue;
             s.WindowWidth = TryPositiveInt(map, "LastWindowWidth");
@@ -255,11 +255,11 @@ public class SettingsStore
             // 格式转换与批量重命名：键名与顺序归各自设置对象
             s.Convert.AppendIni(sb);
             s.BatchRename.AppendIni(sb);
-            // 工单 49：降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）
+            // 降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）
             sb.AppendLine($"LastDenoise={DenoiseTokenOfLevel(s.Denoise)}");
             foreach (var kv in s.DenoiseByModel.OrderBy(kv => kv.Key, StringComparer.Ordinal))
                 sb.AppendLine($"{DenoiseModelKeyPrefix}{kv.Key}={DenoiseTokenOfLevel(kv.Value)}");
-            // 工单 25：窗口几何
+            // 窗口几何
             sb.AppendLine($"LastWindowLeft={s.WindowLeft}");
             sb.AppendLine($"LastWindowTop={s.WindowTop}");
             sb.AppendLine($"LastWindowWidth={s.WindowWidth}");

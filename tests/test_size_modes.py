@@ -1,4 +1,4 @@
-"""工单 02：完整尺寸模式（目标尺寸互斥 + 直通缩放）"""
+"""完整尺寸模式（目标尺寸互斥 + 直通缩放）"""
 import numpy as np
 import pytest
 from PIL import Image
@@ -102,7 +102,7 @@ def test_target_mode_gpu_smoke(workdir):
     assert Image.open(workdir / "in-(waifu2x_upconv_7_art)-n0-192x.png").size == (192, 128)
 
 
-# ---- 工单 10：颜色通道回归（旧引擎在 resize 路径把 RGB 按单通道写出 → 黑白+变形）----
+# ---- 颜色通道回归（旧引擎在 resize 路径把 RGB 按单通道写出 → 黑白+变形）----
 
 @needs_engine
 def test_color_preserved_scale_mode(workdir):
@@ -180,7 +180,7 @@ def _make_fine_png(path, size=(48, 32)):
 
 @needs_engine
 def test_resize_down_filter_default_is_lanczos(workdir):
-    """工单 42：目标尺寸模式的缩小默认用 Lanczos
+    """目标尺寸模式的缩小默认用 Lanczos
 
     waifu2x-caffe 的最终缩放在 <0.5 倍时才用面积平均，其余是 INTER_CUBIC；
     本项目把这一步做成可选，默认 Lanczos（最锐）。
@@ -204,7 +204,7 @@ def test_resize_down_filter_default_is_lanczos(workdir):
 
 @needs_engine
 def test_resize_down_filter_selection(workdir):
-    """工单 42：四个档位都能选，且结果互不相同（禁止退化成同一个滤镜）"""
+    """四个档位都能选，且结果互不相同（禁止退化成同一个滤镜）"""
     outs = {}
     for token in ("lanczos", "catmullrom", "bicubic", "box"):
         inp = workdir / f"fine_{token}.png"
@@ -236,7 +236,7 @@ def test_resize_down_filter_unsupported_rejected(workdir):
 
 @needs_engine
 def test_target_above_native_uses_model_passes(workdir):
-    """工单 43：放大不用插值 —— 2x 模型要 4 倍时，应等于把模型跑两遍
+    """放大不用插值 —— 2x 模型要 4 倍时，应等于把模型跑两遍
 
     对齐 waifu2x 的行为：超过原生倍率时循环跑模型直到达标，收尾只做缩小。
     """
@@ -270,7 +270,7 @@ def test_target_above_native_uses_model_passes(workdir):
 
 @needs_engine
 def test_target_between_scales_shrinks_the_model_result(workdir):
-    """工单 43：3 倍目标（原生 2x）→ 跑两遍模型到 4x，再缩小到 3x（不是插值放大）"""
+    """3 倍目标（原生 2x）→ 跑两遍模型到 4x，再缩小到 3x（不是插值放大）"""
     inp = workdir / "in.png"
     make_png(inp, size=(48, 32))
 
@@ -298,7 +298,7 @@ def test_target_between_scales_shrinks_the_model_result(workdir):
 
 @needs_engine
 def test_exact_native_multiple_has_no_resize(workdir):
-    """工单 43：目标正好是原生倍率整数倍时收尾不缩放 —— 换 --down-filter 输出逐位相同"""
+    """目标正好是原生倍率整数倍时收尾不缩放 —— 换 --down-filter 输出逐位相同"""
     inp = workdir / "in.png"
     make_png(inp, size=(48, 32))
     name = "in-(waifu2x_upconv_7_art)-n0-96x.png"
@@ -313,7 +313,7 @@ def test_exact_native_multiple_has_no_resize(workdir):
 
 @needs_engine
 def test_target_between_native_scales_prefers_single_pass(workdir):
-    """工单 43：2.5 倍目标 + 2/3 原生档 → 单轮 3x 再缩小（不是两轮 2x）
+    """2.5 倍目标 + 2/3 原生档 → 单轮 3x 再缩小（不是两轮 2x）
 
     计划规则是“轮数最少，再取累积倍率最小”，所以有单档 ≥ 目标倍率时就用那一档。
     """

@@ -1,4 +1,4 @@
-// 引擎核心（工单 27 自 main.cpp 抽离，随 iu_engine.dll 分发）
+// 引擎核心（自 main.cpp 抽离，随 ci_engine.dll 分发）
 // 全部逻辑与输出点不变；输出经 log_out/log_err 回调（字节流与原 CLI 一致）。
 // 命令面、命名规则、格式/质量控制为本项目原创；
 // tiled 推理内核适配自 nihui/waifu2x-ncnn-vulkan、realcugan-ncnn-vulkan、
@@ -43,20 +43,20 @@
 #include "realesrgan.h"
 
 #include "filesystem_utils.h"
-#include "iu_log.h" // 引擎内部统一日志出口（模型实现与引擎核心共用，禁止直写 stderr）
+#include "ci_log.h" // 引擎内部统一日志出口（模型实现与引擎核心共用，禁止直写 stderr）
 
 #include "engine_api.h"
 #include <cstdarg>
 
-// ---- 输出 shim（工单 27）：全部输出点经调用方回调；行内容含结尾换行，UTF-8 ----
-static iu_line_cb g_out_cb;
-static iu_line_cb g_err_cb;
+// ---- 输出 shim：全部输出点经调用方回调；行内容含结尾换行，UTF-8 ----
+static ci_line_cb g_out_cb;
+static ci_line_cb g_err_cb;
 static void* g_user;
 
-// 结构化事件回调（iu_run_events / iu_plan_run 传入）；非空即事件模式：由事件承载的结果行不再走行回调
-static iu_event_cb g_event_cb;
+// 结构化事件回调（ci_run_events / ci_plan_run 传入）；非空即事件模式：由事件承载的结果行不再走行回调
+static ci_event_cb g_event_cb;
 
-// 取消处理：协作式取消标志。任意线程可置位（iu_request_cancel），iu_run 入口复位
+// 取消处理：协作式取消标志。任意线程可置位（ci_request_cancel），ci_run 入口复位
 static std::atomic<bool> g_cancel_requested(false);
 
 static bool cancel_requested()
@@ -64,7 +64,7 @@ static bool cancel_requested()
     return g_cancel_requested.load(std::memory_order_relaxed);
 }
 
-static void vlog(iu_line_cb cb, const char* fmt, va_list ap)
+static void vlog(ci_line_cb cb, const char* fmt, va_list ap)
 {
     if (!cb)
         return;
@@ -140,7 +140,7 @@ enum ExitCode
     EXIT_CANCELLED = 4
 };
 
-// ---- 模型清单（引擎唯一解析点；GUI 经 iu_list_models 只读查询） ----
+// ---- 模型清单（引擎唯一解析点；GUI 经 ci_list_models 只读查询） ----
 struct ModelInfo
 {
     std::string id;
@@ -154,12 +154,12 @@ struct ModelInfo
     std::string out_blob;
     std::string tileauto; // upconv | cunet | cugan | realesrgan
     std::map<int, std::string> denoise; // 0=无 1=低 2=中 3=高 → 变体 token
-    bool pro = false; // cugan 权重需 [0.15,0.85] 仿射归一化（工单 40）
+    bool pro = false; // cugan 权重需 [0.15,0.85] 仿射归一化
 };
 
 static bool parse_manifest(const path_t& path, std::vector<ModelInfo>& out)
 {
-    FILE* fp = iu_fopen(path, "rb");
+    FILE* fp = ci_fopen(path, "rb");
     if (!fp)
         return false;
 
@@ -248,7 +248,7 @@ static bool load_models(path_t explicit_dir, bool given, std::vector<ModelInfo>&
                                     path_t(PATHSTR("models")) })
         {
             std::error_code ec;
-            if (std::filesystem::exists(std::filesystem::u8path(iu_utf8_encode(cand + PATHSTR("/manifest.conf"))), ec))
+            if (std::filesystem::exists(std::filesystem::u8path(ci_utf8_encode(cand + PATHSTR("/manifest.conf"))), ec))
             {
                 models_dir = cand;
                 break;
@@ -311,15 +311,15 @@ static void emit_progress_event(int done, int total)
 static void emit_file_event(const char* kind, const path_t& input, const path_t& output)
 {
     emit_event_json(std::string("{\"kind\":\"") + kind + "\",\"input\":\"" +
-                    json_escape(iu_to_utf8(input)) + "\",\"output\":\"" +
-                    json_escape(iu_to_utf8(output)) + "\"}");
+                    json_escape(ci_to_utf8(input)) + "\",\"output\":\"" +
+                    json_escape(ci_to_utf8(output)) + "\"}");
 }
 
 // 单文件失败：path 为该失败对应的输入或产物路径，message 为命令行会输出的原始错误文本
 static void emit_file_failed_event(const char* code, const path_t& path, const std::string& message)
 {
     emit_event_json(std::string("{\"kind\":\"file_failed\",\"code\":\"") + code + "\",\"path\":\"" +
-                    json_escape(iu_to_utf8(path)) + "\",\"message\":\"" + json_escape(message) + "\"}");
+                    json_escape(ci_to_utf8(path)) + "\",\"message\":\"" + json_escape(message) + "\"}");
 }
 
 static void emit_task_done_event()
@@ -353,7 +353,7 @@ static bool denoise_auto_eligible(const ModelInfo& mi)
 }
 
 // 一个模型一行 JSON（含结尾 '\n'），只输出 GUI 所需字段；键名与 GUI 的 ModelEntry 字段同名
-static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
+static void emit_model_json(const ModelInfo& mi, ci_line_cb cb, void* user)
 {
     if (!cb)
         return;
@@ -410,11 +410,11 @@ struct IEngine
 {
     virtual int load_files(const std::wstring& parampath, const std::wstring& binpath) = 0;
     virtual int process(const ncnn::Mat& inimage, ncnn::Mat& outimage) const = 0;
-    virtual iu::BackendConfig& config() = 0;
+    virtual ci::BackendConfig& config() = 0;
     // 配置字段由骨架的 BackendConfig 承载
     void configure(int scale, int denoise_level, int tilesize, int prepadding)
     {
-        iu::BackendConfig& c = config();
+        ci::BackendConfig& c = config();
         c.noise = denoise_level;
         c.scale = scale;
         c.tilesize = tilesize;
@@ -429,7 +429,7 @@ struct Waifu2xEngine : IEngine
     Waifu2xEngine(int gpuid, int num_threads) : impl(gpuid, false, num_threads) {}
     int load_files(const std::wstring& p, const std::wstring& b) override { return impl.load(p, b); }
     int process(const ncnn::Mat& in, ncnn::Mat& out) const override { return impl.process(in, out); }
-    iu::BackendConfig& config() override { return impl.cfg; }
+    ci::BackendConfig& config() override { return impl.cfg; }
 };
 
 struct CuganEngine : IEngine
@@ -445,7 +445,7 @@ struct CuganEngine : IEngine
     }
     int load_files(const std::wstring& p, const std::wstring& b) override { return impl.load(p, b); }
     int process(const ncnn::Mat& in, ncnn::Mat& out) const override { return impl.process(in, out); }
-    iu::BackendConfig& config() override { return impl.cfg; }
+    ci::BackendConfig& config() override { return impl.cfg; }
 };
 
 struct RealesrganEngine : IEngine
@@ -454,7 +454,7 @@ struct RealesrganEngine : IEngine
     RealesrganEngine(int gpuid, int num_threads) : impl(gpuid, num_threads, false) {}
     int load_files(const std::wstring& p, const std::wstring& b) override { return impl.load(p, b); }
     int process(const ncnn::Mat& in, ncnn::Mat& out) const override { return impl.process(in, out); }
-    iu::BackendConfig& config() override { return impl.cfg; }
+    ci::BackendConfig& config() override { return impl.cfg; }
 };
 // stb 写文件回调：聚合到内存缓冲
 struct MemBuffer
@@ -471,7 +471,7 @@ static void stb_write_callback(void* context, void* data, int size)
 
 static bool write_file_wide(const std::wstring& path, const unsigned char* data, size_t len)
 {
-    FILE* fp = iu_fopen(path, "wb");
+    FILE* fp = ci_fopen(path, "wb");
     if (!fp)
         return false;
     size_t written = fwrite(data, 1, len, fp);
@@ -479,7 +479,7 @@ static bool write_file_wide(const std::wstring& path, const unsigned char* data,
     return written == len;
 }
 
-// alpha 拍平到白底：RGBA -> RGB（alpha 全流程在工单 04 实现）
+// alpha 拍平到白底：RGBA -> RGB（alpha 全流程已实现）
 static unsigned char* flatten_alpha_to_white(unsigned char* pixeldata, int w, int h)
 {
     unsigned char* rgb = (unsigned char*)malloc((size_t)w * h * 3);
@@ -532,7 +532,7 @@ static unsigned char* gray_to_rgba(unsigned char* pixeldata, int w, int h)
 }
 
 
-// 伪影启发式估计（工单 06）：JPEG 块效应差分 → 规范降噪档位（0=无 1=低 2=中 3=高）
+// 伪影启发式估计：JPEG 块效应差分 → 规范降噪档位（0=无 1=低 2=中 3=高）
 // 仅看亮度近似（R 通道）以保持确定性；降采样限速
 static int estimate_denoise_level(const unsigned char* rgb, int w, int h)
 {
@@ -596,11 +596,11 @@ static int resolve_denoise_level(bool denoise_auto, int fixed_level, const unsig
     return denoise_auto ? estimate_denoise_level(rgb, w, h) : fixed_level;
 }
 
-// 首文件降噪探测（工单 39）：AUTO 的档位逐文件解析，而输出目录名必须在建目录前定下来，
+// 首文件降噪探测：AUTO 的档位逐文件解析，而输出目录名必须在建目录前定下来，
 // 只能体现首文件档位——故先解一次首文件。解码/内存失败返回 0（等同"无降噪"）。
 static int probe_denoise_level(const path_t& path, const path_t& format)
 {
-    FILE* fp = iu_fopen(path, "rb");
+    FILE* fp = ci_fopen(path, "rb");
     if (!fp)
         return 0;
     fseek(fp, 0, SEEK_END);
@@ -678,7 +678,7 @@ static std::wstring widen(const std::string& s)
     return std::wstring(s.begin(), s.end());
 }
 
-// ---- 降采样滤镜（工单 42）：只在“缩小”路径生效；放大一律由多轮模型完成（工单 43）----
+// ---- 降采样滤镜：只在“缩小”路径生效；放大一律由多轮模型完成 ----
 // 名字沿用界面标签（三次卷积家族里 Bicubic/Mitchell/Catmull-Rom 常被混用，本项目里
 // Bicubic = Mitchell-Netravali、Catmull-Rom = 插值型三次卷积）
 enum ResizeFilter
@@ -712,8 +712,8 @@ static float lanczos3_support(float scale, void* user_data)
 
 // 高质量等比缩放（通道数 1/3/4；输出为 uchar 交错布局）
 // down_filter：仅用于“缩小”（目标尺寸模式的收尾缩放、直通缩放）；
-// 放大已由多轮模型完成（工单 43），这里的非缩小分支只是保底（如收尾尺寸因四舍五入
-// 比模型输出多 1 像素），用 RF_BICUBIC（= Mitchell-Netravali，工单 42 的定名）。
+// 放大已由多轮模型完成，这里的非缩小分支只是保底（如收尾尺寸因四舍五入
+// 比模型输出多 1 像素），用 RF_BICUBIC（= Mitchell-Netravali）。
 static bool resize_rgb(const ncnn::Mat& src, ncnn::Mat& dst, int out_w, int out_h, int channels, int down_filter)
 {
     stbir_pixel_layout layout = (stbir_pixel_layout)channels;
@@ -747,7 +747,7 @@ static bool resize_rgb(const ncnn::Mat& src, ncnn::Mat& dst, int out_w, int out_
         layout, STBIR_TYPE_UINT8, STBIR_EDGE_CLAMP, builtin) != 0;
 }
 
-// 目标尺寸模式的原生档计划（工单 43）：放大一律由模型完成，不做插值放大
+// 目标尺寸模式的原生档计划：放大一律由模型完成，不做插值放大
 // 规则：在“轮数最少”的方案里取“累积倍率最小”的档位组合（每轮一个可用原生档）——
 //   1) 存在单档 ≥ 目标倍率 → 就是那一档（与旧行为一致、收尾缩放最温和）；
 //   2) 目标超过模型最大原生档 → 逐轮叠加（如 2x 模型要 3 倍 → 2x 再 2x = 4x，再缩小）。
@@ -874,7 +874,7 @@ static bool suffix_puts_segment_in_name(SuffixMode mode)
     return mode == SUFFIX_BOTH || mode == SUFFIX_FILE;
 }
 
-// 运行期标量参数（工单 61）：构造一律具名赋值（工单 65），不依赖字段顺序
+// 运行期标量参数：构造一律具名赋值，不依赖字段顺序
 // 类内初值取「未设置」语义：quality=-1 / run_scale=0 / target_value=0 均在各自合法域之外，
 // 漏填不会被当成有效值；tilesize=0 等于 CLI 的「自动」，down_filter 等于 CLI 默认的 Lanczos
 struct RunOptions
@@ -891,7 +891,7 @@ struct RunOptions
     bool verbose = false;
     SuffixMode suffix = SUFFIX_BOTH; // 四态：段落在输出文件夹名上还是产物文件名上
     bool delete_input = false; // 写成完整 tmp 后、改名成目标前删除（源与目标同路径时跳过）
-    bool format_same = false;  // 工单 71：输出格式跟随每个输入自己的格式（扩展名保留输入拼写）
+    bool format_same = false;  // 输出格式跟随每个输入自己的格式（扩展名保留输入拼写）
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的 001/002/…
     bool convert_only = false; // 只转换不超分：跳模型/尺寸/降噪，只做解码 → 目标格式重编码
     OnExistMode on_exist = ON_EXIST_REPLACE; // 产物路径已存在时：替换默认，跳过不处理，重命名加 _1/_2…
@@ -902,17 +902,17 @@ struct RunOptions
     bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略质量）
 };
 
-// 工单 69/68：路径比较的公共口径 —— 先 weakly_canonical，把「输入写 A.PNG、
+// 路径比较的公共口径 —— 先 weakly_canonical，把「输入写 A.PNG、
 // 产物写 A.png」这类写法差异归一到盘上真实大小写；再用 CompareStringOrdinal(..., TRUE) 做大小写
 // 不敏感比较（不用 towlower：其结果依赖进程 locale）。规范化失败（不存在 / 非法路径）时退回原串
 static std::wstring canonical_path_key(const path_t& p)
 {
     std::error_code ec;
-    const std::filesystem::path c = std::filesystem::weakly_canonical(iu_fs_path(p), ec);
-    return ec ? p : iu_fs_path_w(c);
+    const std::filesystem::path c = std::filesystem::weakly_canonical(ci_fs_path(p), ec);
+    return ec ? p : ci_fs_path_w(c);
 }
 
-// 大小写不敏感的严格弱序（口径同上）—— 供「按路径建索引」的容器使用（工单 68 的产物撞输入检测），
+// 大小写不敏感的严格弱序（口径同上）—— 供「按路径建索引」的容器使用（产物撞输入检测），
 // 不必先把路径折成小写串：折大小写要么依赖 locale、要么自写规则，都是多一个真相来源
 #if !_WIN32
 // 只折叠 ASCII：不依赖 locale，跨机器结果一致（Windows 侧用 CompareStringOrdinal 的不变语义）
@@ -1001,7 +1001,7 @@ static int compare_natural(const std::wstring& a, const std::wstring& b)
 #endif
 }
 
-// 工单 69：两张路径是否指向**同一个文件** —— 判据是「产物原地覆盖了输入」时不得删输入
+// 两张路径是否指向**同一个文件** —— 判据是「产物原地覆盖了输入」时不得删输入
 // （删的就是刚写出的产物）
 static bool path_equal_ci(const path_t& a, const path_t& b)
 {
@@ -1021,13 +1021,13 @@ static bool path_equal_ci(const path_t& a, const path_t& b)
 static path_t case_variant_entry_name(const path_t& p)
 {
     std::error_code ec;
-    if (!std::filesystem::exists(iu_fs_path(p), ec) || ec)
+    if (!std::filesystem::exists(ci_fs_path(p), ec) || ec)
         return path_t();
-    const std::filesystem::path resolved = std::filesystem::weakly_canonical(iu_fs_path(p), ec);
+    const std::filesystem::path resolved = std::filesystem::weakly_canonical(ci_fs_path(p), ec);
     if (ec)
         return path_t();
-    const path_t actual = iu_fs_path_w(resolved.filename());
-    const path_t want = iu_fs_path_w(iu_fs_path(p).filename());
+    const path_t actual = ci_fs_path_w(resolved.filename());
+    const path_t want = ci_fs_path_w(ci_fs_path(p).filename());
     const OrdinalLess less;
     const bool same_ci = !less(actual, want) && !less(want, actual);
     return (same_ci && actual != want) ? actual : path_t();
@@ -1037,19 +1037,19 @@ static path_t case_variant_entry_name(const path_t& p)
 static bool output_path_exists(const path_t& p)
 {
     std::error_code ec;
-    return std::filesystem::exists(iu_fs_path(p), ec) && !ec;
+    return std::filesystem::exists(ci_fs_path(p), ec) && !ec;
 }
 
 // 重命名策略的产物路径：同目录下取第一个不存在的 <原主干>_<n><原扩展名>（n 从 1 起）
 static path_t renamed_output_path(const path_t& p)
 {
-    const std::filesystem::path fp = iu_fs_path(p);
-    const path_t stem = iu_fs_path_w(fp.stem());
-    const path_t ext = iu_fs_path_w(fp.extension());
+    const std::filesystem::path fp = ci_fs_path(p);
+    const path_t stem = ci_fs_path_w(fp.stem());
+    const path_t ext = ci_fs_path_w(fp.extension());
     for (int n = 1;; ++n)
     {
-        const path_t cand = iu_fs_path_w(fp.parent_path()
-            / iu_fs_path(stem + L"_" + std::to_wstring(n) + ext));
+        const path_t cand = ci_fs_path_w(fp.parent_path()
+            / ci_fs_path(stem + L"_" + std::to_wstring(n) + ext));
         if (!output_path_exists(cand))
             return cand;
     }
@@ -1071,7 +1071,7 @@ static bool collision_guard_enabled(bool sequence, bool delete_input, OnExistMod
     return !sequence && !delete_input && on_exist == ON_EXIST_REPLACE;
 }
 
-// 工单 71：输入扩展名 → 编码器 token（jpeg/jpg → jpg；大小写不敏感）。
+// 输入扩展名 → 编码器 token（jpeg/jpg → jpg；大小写不敏感）。
 // 返回空串 = 不是本工具支持的图片扩展名（调用方已先经 ext_is_image 校验）
 static path_t encoder_of_input_extension(const path_t& ext)
 {
@@ -1086,7 +1086,7 @@ static path_t encoder_of_input_extension(const path_t& ext)
     return path_t();
 }
 
-// 工单 71：本文件的输出格式 —— 产物扩展名与编码器（`-f same` 时逐文件跟随输入：扩展名保留输入拼写，
+// 本文件的输出格式 —— 产物扩展名与编码器（`-f same` 时逐文件跟随输入：扩展名保留输入拼写，
 // 编码器把 jpeg 归一到 jpg）。run_files / AUTO 探测 / 跑前守卫三处共用这一处 ——
 // 公式分叉的后果是静默写出与后缀不符的字节或产物名算错
 struct OutputFormat
@@ -1104,7 +1104,7 @@ static OutputFormat output_format_of(const path_t& inpath, bool format_same, con
         f.enc = format;
         return f;
     }
-    f.ext = get_file_extension(iu_fs_path_w(iu_fs_path(inpath).filename()));
+    f.ext = get_file_extension(ci_fs_path_w(ci_fs_path(inpath).filename()));
     f.enc = encoder_of_input_extension(f.ext);
     return f;
 }
@@ -1188,9 +1188,9 @@ struct ProductCommitter
 
         // 写盘顺序固定为「同目录临时文件 → 删源（删除输入文件打开时）→ 改名成目标」：直接截断
         // 写目标时中断会留下半截图；先写临时文件则目标要么是旧内容、要么是完整的新产物。
-        // 先删源再改名，改名失败时完整产物仍留在临时文件里。临时名固定为「目标名 + .iu-tmp」——
+        // 先删源再改名，改名失败时完整产物仍留在临时文件里。临时名固定为「目标名 + .ci-tmp」——
         // 不是图片扩展名，二次运行不会被当成输入。
-        const path_t tmppath = report.outpath + L".iu-tmp";
+        const path_t tmppath = report.outpath + L".ci-tmp";
         if (!write_file_wide(tmppath, encoded.data.data(), encoded.data.size()))
         {
             // 写盘失败（磁盘满 / 无权限 / 路径不可写）：清掉可能已落下的半截临时文件
@@ -1208,20 +1208,20 @@ struct ProductCommitter
             if (path_equal_ci(report.outpath, inpath))
             {
                 if (cfg.verbose)
-                    log_err("input kept (output overwrites it): %s\n", iu_to_utf8(inpath).c_str());
+                    log_err("input kept (output overwrites it): %s\n", ci_to_utf8(inpath).c_str());
             }
             else
             {
                 std::error_code ec;
-                std::filesystem::remove(iu_fs_path(inpath), ec);
+                std::filesystem::remove(ci_fs_path(inpath), ec);
                 if (ec)
                 {
-                    log_err("cannot delete input: %s\n", iu_to_utf8(inpath).c_str());
+                    log_err("cannot delete input: %s\n", ci_to_utf8(inpath).c_str());
                     report.delete_input_failed = true;
                 }
                 else if (cfg.verbose)
                 {
-                    log_err("deleted input: %s\n", iu_to_utf8(inpath).c_str());
+                    log_err("deleted input: %s\n", ci_to_utf8(inpath).c_str());
                 }
             }
         }
@@ -1234,11 +1234,11 @@ struct ProductCommitter
             std::error_code rec;
             const path_t realname = case_variant_entry_name(report.outpath);
             if (!realname.empty())
-                report.outpath = iu_fs_path_w(iu_fs_path(report.outpath).parent_path() / iu_fs_path(realname));
-            std::filesystem::rename(iu_fs_path(tmppath), iu_fs_path(report.outpath), rec);
+                report.outpath = ci_fs_path_w(ci_fs_path(report.outpath).parent_path() / ci_fs_path(realname));
+            std::filesystem::rename(ci_fs_path(tmppath), ci_fs_path(report.outpath), rec);
             if (rec)
             {
-                log_err("temp file kept: %s\n", iu_to_utf8(tmppath).c_str());
+                log_err("temp file kept: %s\n", ci_to_utf8(tmppath).c_str());
                 report.outcome = Outcome::RenameFailed;
                 report.error_msg = "cannot write output";
                 return report;
@@ -1250,7 +1250,7 @@ struct ProductCommitter
         if (event_mode())
             emit_file_event("file_done", inpath, report.outpath);
         else
-            log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+            log_out("%s -> %s done\n", ci_to_utf8(inpath).c_str(), ci_to_utf8(report.outpath).c_str());
         return report;
     }
 
@@ -1317,7 +1317,7 @@ struct ProductCommitter
     static void discard_temp(const path_t& tmppath)
     {
         std::error_code rec;
-        std::filesystem::remove(iu_fs_path(tmppath), rec);
+        std::filesystem::remove(ci_fs_path(tmppath), rec);
     }
 };
 
@@ -1525,9 +1525,9 @@ struct FilePipeline
     void fail(bool inference_failure, const char* code, const char* msg, const path_t& path)
     {
         if (event_mode())
-            emit_file_failed_event(code, path, std::string(msg) + ": " + iu_to_utf8(path));
+            emit_file_failed_event(code, path, std::string(msg) + ": " + ci_to_utf8(path));
         else
-            log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
+            log_err("%s: %s\n", msg, ci_to_utf8(path).c_str());
         if (inference_failure)
             infer_failures++;
         else
@@ -1540,7 +1540,7 @@ struct FilePipeline
     {
         w.inpath = &input_files[i];
 
-        FILE* fp = iu_fopen(*w.inpath, "rb");
+        FILE* fp = ci_fopen(*w.inpath, "rb");
         if (!fp)
         {
             fail(false, "input_open_failed", "cannot open input", *w.inpath);
@@ -1606,7 +1606,7 @@ struct FilePipeline
 
         if (opt.verbose)
         {
-            log_err("loaded %s (%dx%d)\n", iu_to_utf8(*w.inpath).c_str(), w.decoded.w, w.decoded.h);
+            log_err("loaded %s (%dx%d)\n", ci_to_utf8(*w.inpath).c_str(), w.decoded.w, w.decoded.h);
         }
 
         if (!prepare_plan(i, w, identity))
@@ -1751,10 +1751,10 @@ struct FilePipeline
         path_t out_base;
         if (single_file)
         {
-            std::filesystem::path in = iu_fs_path(*w.inpath);
+            std::filesystem::path in = ci_fs_path(*w.inpath);
             // 序列化重命名：单文件输入的产物编号恒为 001（本目录只处理它一张）
-            const std::wstring stem = opt.sequence ? sequence_stem(1) : iu_fs_path_w(in.stem());
-            out_base = iu_fs_path_w(in.parent_path() / iu_fs_path(stem));
+            const std::wstring stem = opt.sequence ? sequence_stem(1) : ci_fs_path_w(in.stem());
+            out_base = ci_fs_path_w(in.parent_path() / ci_fs_path(stem));
         }
         else
         {
@@ -1830,7 +1830,7 @@ struct FilePipeline
                 }
                 if (engine->load_files(cur_param, cur_bin) != 0)
                 {
-                    log_err("model files: %s\n", iu_to_utf8(cur_param).c_str());
+                    log_err("model files: %s\n", ci_to_utf8(cur_param).c_str());
                     fail(true, "model_load_failed", "model load failed", *w.inpath);
                     return false;
                 }
@@ -1840,7 +1840,7 @@ struct FilePipeline
                 {
                     // verbose 要能看出解析出的档位最终落到哪个模型变体文件
                     log_err("engine loaded scale=%dx denoise=%d prepad=%d\n", s, w.file_denoise, cur_prepad);
-                    log_err("model variant: %s\n", iu_to_utf8(cur_param).c_str());
+                    log_err("model variant: %s\n", ci_to_utf8(cur_param).c_str());
                 }
             }
             engine->configure(s, w.file_denoise, opt.tilesize, cur_prepad);
@@ -2032,7 +2032,7 @@ struct FilePipeline
                 emit_file_event("file_skipped", *w.inpath, report.outpath);
             else
                 log_out("%s -> %s skipped (exists)\n",
-                    iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+                    ci_to_utf8(*w.inpath).c_str(), ci_to_utf8(report.outpath).c_str());
             advance_progress();
             return StageResult::Ok;
         }
@@ -2082,7 +2082,7 @@ struct FilePipeline
 
         // 覆盖不可撤销，按四态口径在输出日志最末尾提示（只在确实原地覆盖时出现）
         if (!overwrote_input.empty())
-            log_out("output overwrote the input file: %s\n", iu_to_utf8(overwrote_input).c_str());
+            log_out("output overwrote the input file: %s\n", ci_to_utf8(overwrote_input).c_str());
 
         if (skipped > 0)
             log_out("skipped %d (output exists)\n", skipped);
@@ -2306,15 +2306,15 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
         }
         else if (wcscmp(a, L"-q") == 0 && i + 1 < argc)
         {
-            args.quality = iu_wtoi(argv[++i]);
+            args.quality = ci_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"-t") == 0 && i + 1 < argc)
         {
-            args.tilesize_arg = iu_wtoi(argv[++i]);
+            args.tilesize_arg = ci_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"-g") == 0 && i + 1 < argc)
         {
-            args.gpuid_arg = iu_wtoi(argv[++i]);
+            args.gpuid_arg = ci_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"--models-dir") == 0 && i + 1 < argc)
         {
@@ -2405,7 +2405,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
         }
         else
         {
-            r.errors.add("unknown_argument", "unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
+            r.errors.add("unknown_argument", "unknown or incomplete argument: %s\n", ci_to_utf8(a).c_str());
             r.print_usage = true;
             r.exit_code = EXIT_PARAM;
             return r;
@@ -2519,7 +2519,7 @@ static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& m
         }
         if (r.plan.model_index < 0)
         {
-            r.errors.add("unknown_model", "unknown model id: %s\n", iu_to_utf8(args.model_id).c_str());
+            r.errors.add("unknown_model", "unknown model id: %s\n", ci_to_utf8(args.model_id).c_str());
             r.exit_code = EXIT_PARAM;
             return r;
         }
@@ -2751,15 +2751,15 @@ static void emit_plan_json(const PlanPrep& prep)
     char scale_buf[32];
     snprintf(scale_buf, sizeof(scale_buf), "%g", o.scale_arg);
     std::string s = "{\"input\":\"";
-    s += json_escape(iu_to_utf8(p.inputpath));
+    s += json_escape(ci_to_utf8(p.inputpath));
     s += "\",\"models_dir\":\"";
-    s += json_escape(iu_to_utf8(p.models_dir));
+    s += json_escape(ci_to_utf8(p.models_dir));
     s += "\",\"model_id\":\"";
-    s += json_escape(iu_to_utf8(p.model_id));
+    s += json_escape(ci_to_utf8(p.model_id));
     s += "\",\"model\":\"";
     s += json_escape(mi.id);
     s += "\",\"format\":\"";
-    s += json_escape(iu_to_utf8(o.format));
+    s += json_escape(ci_to_utf8(o.format));
     s += "\",\"format_same\":";
     s += o.format_same ? "true" : "false";
     s += ",\"quality\":";
@@ -2775,7 +2775,7 @@ static void emit_plan_json(const PlanPrep& prep)
     s += ",\"target_is_width\":";
     s += o.target_is_width ? "true" : "false";
     s += ",\"down_filter\":\"";
-    s += json_escape(iu_to_utf8(kDownFilterNames[o.down_filter]));
+    s += json_escape(ci_to_utf8(kDownFilterNames[o.down_filter]));
     s += "\",\"tilesize_arg\":";
     s += std::to_string(p.tilesize_arg);
     s += ",\"gpuid_arg\":";
@@ -2805,17 +2805,17 @@ static void emit_plan_json(const PlanPrep& prep)
     s += ",\"webp_lossless\":";
     s += o.webp_lossless ? "true" : "false";
     s += ",\"display\":\"";
-    s += json_escape(iu_to_utf8(p.naming.display));
+    s += json_escape(ci_to_utf8(p.naming.display));
     s += "\",\"denoise_seg\":\"";
-    s += json_escape(iu_to_utf8(p.naming.denoise_seg));
+    s += json_escape(ci_to_utf8(p.naming.denoise_seg));
     s += "\",\"scale_seg\":\"";
-    s += json_escape(iu_to_utf8(p.naming.scale_seg));
+    s += json_escape(ci_to_utf8(p.naming.scale_seg));
     s += "\"}\n";
     log_out("%s", s.c_str());
 }
 
-// 引擎主体：由导出面 iu_run 包裹（异常不得逃出 DLL 边界）
-static int iu_run_impl(int argc, const wchar_t* const* argv)
+// 引擎主体：由导出面 ci_run 包裹（异常不得逃出 DLL 边界）
+static int ci_run_impl(int argc, const wchar_t* const* argv)
 {
     PlanPrep prep = prepare_plan(argc, argv);
     if (prep.usage_only)
@@ -2859,7 +2859,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     // ---- 收集输入文件与输出路径 ----
     bool input_is_dir = path_is_directory(inputpath);
     const bool single_file = !input_is_dir;
-    // 目录 + AUTO 且各文件档位不一致时，逐文件在产物名里补 -nN（工单 39）
+    // 目录 + AUTO 且各文件档位不一致时，逐文件在产物名里补 -nN
     bool denoise_per_file = false;
 
     std::vector<path_t> input_files;
@@ -2868,7 +2868,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     std::vector<int> probed_levels;
 
     auto ext_is_image = [](const path_t& ext) {
-        // 工单 71：复用 encoder_of_input_extension 的扩展名集合（原先这里另拄一份）——
+        // 复用 encoder_of_input_extension 的扩展名集合（原先这里另拄一份）——
         // 两份手写集合的后果是只改一处时 `-f same` 拿到空编码器，静默落进 WebP 分支，
         // 写出与产物后缀不符的字节
         return !encoder_of_input_extension(ext).empty();
@@ -2876,17 +2876,17 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
 
     if (input_is_dir)
     {
-        std::filesystem::path in = iu_fs_path(inputpath);
+        std::filesystem::path in = ci_fs_path(inputpath);
 
-        // 递归收集（工单 05）：仅顶层文件夹重命名，内部目录结构与文件名原样镜像
+        // 递归收集：仅顶层文件夹重命名，内部目录结构与文件名原样镜像
         std::vector<std::pair<std::filesystem::path, std::filesystem::path>> found; // (full, rel)
-        for (auto& entry : std::filesystem::recursive_directory_iterator(iu_fs_path(inputpath)))
+        for (auto& entry : std::filesystem::recursive_directory_iterator(ci_fs_path(inputpath)))
         {
             if (!entry.is_regular_file())
                 continue;
-            if (!ext_is_image(get_file_extension(iu_fs_path_w(entry.path().filename()))))
+            if (!ext_is_image(get_file_extension(ci_fs_path_w(entry.path().filename()))))
                 continue;
-            found.push_back({entry.path(), std::filesystem::relative(entry.path(), iu_fs_path(inputpath))});
+            found.push_back({entry.path(), std::filesystem::relative(entry.path(), ci_fs_path(inputpath))});
         }
 
         // 目录遍历顺序由文件系统决定（ext4 是按名哈希、NTFS 近似创建序）：按相对路径排序，
@@ -2900,36 +2900,36 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                           return a.second < b.second;
                       if (a.second.parent_path() != b.second.parent_path())
                           return a.second.parent_path() < b.second.parent_path();
-                      return compare_natural(iu_fs_path_w(a.second.filename()),
-                                             iu_fs_path_w(b.second.filename())) < 0;
+                      return compare_natural(ci_fs_path_w(a.second.filename()),
+                                             ci_fs_path_w(b.second.filename())) < 0;
                   });
 
         if (found.empty())
         {
-            log_err("no matching image files (jpg/jpeg/png/webp) in: %s\n", iu_to_utf8(inputpath).c_str());
+            log_err("no matching image files (jpg/jpeg/png/webp) in: %s\n", ci_to_utf8(inputpath).c_str());
             emit_error_event("no_input_images", EXIT_PARAM);
             return EXIT_PARAM;
         }
 
         // AUTO 的档位逐文件解析：全批一致 → 目录名写该档位、内部名不变；
-        // 不一致 → 目录名写 nX、每个文件各自补 -nN（工单 39）
+        // 不一致 → 目录名写 nX、每个文件各自补 -nN
         // 关：目录名与产物名都不带任何段，逐文件档位只决定加载哪份权重、不进产物名，因此这一段不参与、
         // denoise_per_file 保持 false；开（文件）也要它，跑前撞车检查要用全批一致的档位段
         std::wstring dir_denoise_seg = naming.denoise_seg;
         probed_levels.assign(found.size(), -1);
-        // 工单 71：AUTO 探测的格式参数用**本文件**的编码器（`-f same` 时跟随输入），
+        // AUTO 探测的格式参数用**本文件**的编码器（`-f same` 时跟随输入），
         // 与 run_files 的 alpha 口径一致（探测只影响 alpha 是否拍平，估计器只看 RGB）
         if (denoise_auto && !convert_only && suffix != SUFFIX_NONE)
         {
             auto probe_enc = [&](const path_t& p) {
                 return output_format_of(p, format_same, format).enc;
             };
-            const int first_level = probe_denoise_level(iu_fs_path_w(found.front().first), probe_enc(iu_fs_path_w(found.front().first)));
+            const int first_level = probe_denoise_level(ci_fs_path_w(found.front().first), probe_enc(ci_fs_path_w(found.front().first)));
             probed_levels[0] = first_level;
             bool uniform = true;
             for (size_t i = 1; i < found.size() && uniform; i++)
             {
-                probed_levels[i] = probe_denoise_level(iu_fs_path_w(found[i].first), probe_enc(iu_fs_path_w(found[i].first)));
+                probed_levels[i] = probe_denoise_level(ci_fs_path_w(found[i].first), probe_enc(ci_fs_path_w(found[i].first)));
                 uniform = probed_levels[i] == first_level;
             }
 
@@ -2942,27 +2942,27 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         // 例外：后两态与「删除输入文件」合用即整树原地转换/覆盖，二次运行会把产物当输入再跑一轮
         std::error_code ec;
         const std::filesystem::path out_dir_path = convert_only
-            ? in.parent_path() / iu_fs_path(iu_fs_path_w(in.filename()) + L"-conv")
-            : in.parent_path() / iu_fs_path(iu_fs_path_w(in.filename()) + L"-(" + wdisplay + L")" + dir_denoise_seg + L"-" + scale_seg);
+            ? in.parent_path() / ci_fs_path(ci_fs_path_w(in.filename()) + L"-conv")
+            : in.parent_path() / ci_fs_path(ci_fs_path_w(in.filename()) + L"-(" + wdisplay + L")" + dir_denoise_seg + L"-" + scale_seg);
         // 序列化重命名的编号：每个目录（相对路径的父目录）各自从 001 起，3 位补零、
         // 超过 999 自然变 4 位；产物名主干换成本编号，源文件名不动
         std::map<std::wstring, int, OrdinalLess> sequence_counter;
         for (auto& pair : found)
         {
-            input_files.push_back(iu_fs_path_w(pair.first));
+            input_files.push_back(ci_fs_path_w(pair.first));
             path_t stem;
             if (sequence)
             {
-                stem = sequence_stem(++sequence_counter[iu_fs_path_w(pair.second.parent_path())]);
+                stem = sequence_stem(++sequence_counter[ci_fs_path_w(pair.second.parent_path())]);
             }
             else
             {
-                stem = get_file_name_without_extension(iu_fs_path_w(pair.second.filename()));
+                stem = get_file_name_without_extension(ci_fs_path_w(pair.second.filename()));
             }
             if (suffix_uses_folder(suffix))
-                output_files.push_back(iu_fs_path_w(out_dir_path / pair.second.parent_path() / iu_fs_path(stem)));
+                output_files.push_back(ci_fs_path_w(out_dir_path / pair.second.parent_path() / ci_fs_path(stem)));
             else
-                output_files.push_back(iu_fs_path_w(pair.first.parent_path() / iu_fs_path(stem)));
+                output_files.push_back(ci_fs_path_w(pair.first.parent_path() / ci_fs_path(stem)));
         }
 
         // 跑前撞车守卫（**每条命名路径都适用**）：
@@ -2972,7 +2972,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         //      a.png + a.jpg 配 -f webp（都产出 a.webp）、开后缀段的 1.jpg + 1.png 配 -f jpg
         // 不拒的后果都是静默的：某个文件从未被处理（原内容被先写出的产物盖掉），或读到上一文件刚写出的
         // 产物而被放大两轮；配 --delete-input 更会连源图一起消失（两张源图都被删、只剩一张产物）。
-        // 与工单 58 的「产物覆盖自己」（同一文件）不冲突：那种情况 index 相同，两条都放行。
+        // 与「产物覆盖自己」（同一文件）不冲突：那种情况 index 相同，两条都放行。
         // 逐文件档位（AUTO 档位不一致）时产物名在运行期才定 → 这一路跳过跑前检查，由 run_files 的
         // 运行期守卫兜住（同一个 canonical 键，产物撞输入与产物撞产物两条都判）；开（文件）在目标尺寸
         // 模式下逐文件才知走 SR 还是直通缩放（产物名分别是 -(模型名)-… 与 -(Resize)-…），跑前同样算不准。
@@ -2998,7 +2998,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                 {
                     const size_t other = by_input.find(key)->second;
                     log_err("output of %s would overwrite another input file: %s\n",
-                            iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[other]).c_str());
+                            ci_to_utf8(input_files[i]).c_str(), ci_to_utf8(input_files[other]).c_str());
                     log_err("(with --suffix none/file the output keeps the original name, so same-name files of\n"
                             " different extensions in one directory collide; use --suffix both/folder or split them)\n");
                     emit_error_event("output_would_overwrite_input", EXIT_PARAM);
@@ -3008,8 +3008,8 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                 {
                     const size_t other = by_product.find(key)->second;
                     log_err("outputs of %s and %s are the same file: %s\n",
-                            iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[other]).c_str(),
-                            iu_to_utf8(plan.outpath).c_str());
+                            ci_to_utf8(input_files[i]).c_str(), ci_to_utf8(input_files[other]).c_str(),
+                            ci_to_utf8(plan.outpath).c_str());
                     log_err("(two inputs with the same name but different extensions write to one output;\n"
                             " use \"-f same\" to keep each input's own format, or split them)\n");
                     emit_error_event("outputs_collide", EXIT_PARAM);
@@ -3024,7 +3024,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             std::filesystem::create_directories(out_dir_path, ec);
             if (ec)
             {
-                log_err("cannot create output directory: %s (%s)\n", iu_to_utf8(iu_fs_path_w(out_dir_path)).c_str(), ec.message().c_str());
+                log_err("cannot create output directory: %s (%s)\n", ci_to_utf8(ci_fs_path_w(out_dir_path)).c_str(), ec.message().c_str());
                 emit_error_event("output_dir_create_failed", EXIT_IO);
                 return EXIT_IO;
             }
@@ -3036,13 +3036,13 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     {
         if (!ext_is_image(get_file_extension(inputpath)))
         {
-            log_err("unsupported input file type: %s (jpg/jpeg/png/webp)\n", iu_to_utf8(inputpath).c_str());
+            log_err("unsupported input file type: %s (jpg/jpeg/png/webp)\n", ci_to_utf8(inputpath).c_str());
             emit_error_event("input_type_unsupported", EXIT_PARAM);
             return EXIT_PARAM;
         }
         if (!filepath_is_readable(inputpath))
         {
-            log_err("input file not readable: %s\n", iu_to_utf8(inputpath).c_str());
+            log_err("input file not readable: %s\n", ci_to_utf8(inputpath).c_str());
             emit_error_event("input_not_readable", EXIT_IO);
             return EXIT_IO;
         }
@@ -3136,7 +3136,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         log_err("model: %s arch=%s denoise=%d tilesize=%d gpuid=%d mode=%s\n",
                 mi->id.c_str(), mi->arch.c_str(), denoise_level, tilesize, gpuid,
                 target_mode ? "target" : "ratio");
-        log_err("down-filter: %s\n", iu_to_utf8(kDownFilterNames[down_filter]).c_str());
+        log_err("down-filter: %s\n", ci_to_utf8(kDownFilterNames[down_filter]).c_str());
     }
 
     // ---- 按架构创建引擎并执行循环 ----
@@ -3168,14 +3168,14 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     return rc;
 }
 
-IU_API void iu_request_cancel(void)
+CI_API void ci_request_cancel(void)
 {
     g_cancel_requested.store(true, std::memory_order_relaxed);
 }
 
 // 任务执行面公共实现：事件回调为空即命令行行协议模式；非空即事件模式
-static int run_with_callbacks(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
-                              iu_event_cb event_cb, void* user)
+static int run_with_callbacks(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb,
+                              ci_event_cb event_cb, void* user)
 {
     g_cancel_requested.store(false, std::memory_order_relaxed);
     g_out_cb = out_cb;
@@ -3184,13 +3184,13 @@ static int run_with_callbacks(int argc, const wchar_t* const* argv, iu_line_cb o
     g_event_cb = event_cb;
     // 模型实现（waifu2x / realcugan / realesrgan）的输出也走宿主回调，不再直写 stderr；
     // 每次调用都重设，避免悬空回调
-    iu_set_log_sink(g_err_cb, g_user);
+    ci_set_log_sink(g_err_cb, g_user);
 
     // 异常不得逃出导出面：std::filesystem 在权限拒绝 / 内存不足时会抛异常，
     // 逃出 DLL 边界即 std::terminate，会把宿主 GUI 一起带走
     try
     {
-        return iu_run_impl(argc, argv);
+        return ci_run_impl(argc, argv);
     }
     catch (const std::filesystem::filesystem_error& e)
     {
@@ -3212,21 +3212,21 @@ static int run_with_callbacks(int argc, const wchar_t* const* argv, iu_line_cb o
     }
 }
 
-IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+CI_API int ci_run(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb, void* user)
 {
     return run_with_callbacks(argc, argv, out_cb, err_cb, 0, user);
 }
 
-IU_API int iu_run_events(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
-                         iu_event_cb event_cb, void* user)
+CI_API int ci_run_events(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb,
+                         ci_event_cb event_cb, void* user)
 {
     return run_with_callbacks(argc, argv, out_cb, err_cb, event_cb, user);
 }
 
-// 只读计划查询面：与 iu_run 共用同一份解析、校验与计划（见 prepare_plan），
+// 只读计划查询面：与 ci_run 共用同一份解析、校验与计划（见 prepare_plan），
 // 不进入执行编排；异常不得逃出 DLL 边界。
-IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
-                       iu_event_cb event_cb, void* user)
+CI_API int ci_plan_run(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb,
+                       ci_event_cb event_cb, void* user)
 {
     g_out_cb = out_cb;
     g_err_cb = err_cb;
@@ -3260,7 +3260,7 @@ IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, 
 
 // 只读模型查询面：成功返回 0，每个模型一行 UTF-8 JSON 交 out_cb；清单不可读或为空返回 1。
 // 异常不得逃出 DLL 边界。
-IU_API int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user)
+CI_API int ci_list_models(const wchar_t* models_dir, ci_line_cb out_cb, void* user)
 {
     try
     {

@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# 0002 - 引擎与 GUI 融合：iu_engine.dll 进程内调用，发布单一 CC-Image.exe
+# 0002 - 引擎与 GUI 融合：ci_engine.dll 进程内调用，发布单一 CC-Image.exe
 
 ## Context
 
@@ -16,13 +16,13 @@ ADR-0001 把引擎交付为独立 exe（GUI 以子进程调用），CLI 能力�
 
 ## Decision
 
-- 引擎核心自 `main.cpp` 抽离为 `engine_core.cpp`，编译为 `iu_engine.dll`，导出 C API：
-  `int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)`
+- 引擎核心自 `main.cpp` 抽离为 `engine_core.cpp`，编译为 `ci_engine.dll`，导出 C API：
+  `int ci_run(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb, void* user)`
   参数为宽字符数组（免引号转义），输出为 UTF-8 行回调；**行协议（`progress d/t` / `<in> -> <out> done` / `done`）与退出码（0/1/2/3）语义不变**。
-  另导出取消请求 `void iu_request_cancel(void)`（见 ADR 0004）与只读模型清单查询 `int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user)`（每个模型一行 UTF-8 JSON，含 `denoiseLevels` 与 `denoiseAuto` 字段）。另导出只读运行计划查询 `int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, iu_event_cb event_cb, void* user)` 与带结构化事件的运行 `int iu_run_events(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, iu_event_cb event_cb, void* user)`：结果行由固定字段事件承载（字段与错误码清单见 `engine/src/engine_api.h`），其余人读输出仍走行回调，`iu_run` 的行协议与退出码保持不变。
+  另导出取消请求 `void ci_request_cancel(void)`（见 ADR 0004）与只读模型清单查询 `int ci_list_models(const wchar_t* models_dir, ci_line_cb out_cb, void* user)`（每个模型一行 UTF-8 JSON，含 `denoiseLevels` 与 `denoiseAuto` 字段）。另导出只读运行计划查询 `int ci_plan_run(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb, ci_event_cb event_cb, void* user)` 与带结构化事件的运行 `int ci_run_events(int argc, const wchar_t* const* argv, ci_line_cb out_cb, ci_line_cb err_cb, ci_event_cb event_cb, void* user)`：结果行由固定字段事件承载（字段与错误码清单见 `engine/src/engine_api.h`），其余人读输出仍走行回调，`ci_run` 的行协议与退出码保持不变。
 - GUI（`CC-Image.exe`）经 P/Invoke 进程内调用；models 目录由 GUI 定位并显式传 `--models-dir`（models 定位单一定义来源）。
-- 发布形态：自包含单文件 `CC-Image.exe`（`iu_engine.dll` 以 Content 进单文件包，`IncludeNativeLibrariesForSelfExtract` 使其在首次启动解压至 `%TEMP%\.net` 后加载）+ `models/` + 许可文档；打包脚本守卫包根不得出现散装 dll/pdb。
-- 另构建 CLI 薄壳 `cc-image.exe`（仅控制台回调 + `SetConsoleOutputCP`），**不随发布分发**，专作自动化测试缝（tests/ 的 `IU_ENGINE`）。
+- 发布形态：自包含单文件 `CC-Image.exe`（`ci_engine.dll` 以 Content 进单文件包，`IncludeNativeLibrariesForSelfExtract` 使其在首次启动解压至 `%TEMP%\.net` 后加载）+ `models/` + 许可文档；打包脚本守卫包根不得出现散装 dll/pdb。
+- 另构建 CLI 薄壳 `cc-image.exe`（仅控制台回调 + `SetConsoleOutputCP`），**不随发布分发**，专作自动化测试缝（tests/ 的 `CI_ENGINE`）。
 
 ## Consequences
 
