@@ -68,10 +68,15 @@ public partial class MainWindow : Window
     private bool InputLocked => _running || _renaming;
     // 拖拽遮罩兜底计时：拖到其它窗口标题栏等非客户区时收不到 DragLeave，定期检查光标是否已离开主窗口
     private readonly DispatcherTimer _dropOverlayGuard = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    // 中栏 / 右栏目标宽度（像素）：窗口变窄时按可用宽度临时压缩这两栏显示，变宽后恢复；拖动分隔条时更新
+    private double _inputPreferred;
+    private double _renamePreferred;
 
     public MainWindow()
     {
         InitializeComponent();
+        _inputPreferred = InputColumn.Width.Value;
+        _renamePreferred = RenameColumn.Width.Value;
         _dropOverlayGuard.Tick += OnDropOverlayGuardTick;
         // 标题带版本号（唯一来源 csproj <Version>，发版只改一处）
         var ver = typeof(MainWindow).Assembly.GetName().Version;
@@ -193,11 +198,59 @@ public partial class MainWindow : Window
         // 后缀开关的记忆值已在构造函数读过（与模型可用性无关），此处不重复赋值
     }
 
-    // 日志区高度上限 = 窗口可用高度的 60%（下限由 XAML MinHeight 保证；
-    //「开始」行的下限由 StartRow 的 MinHeight=42 保证，拖到极限不会把按钮挤掉）
+    // 左分隔条：改中栏宽度（向左拖中栏变宽、左栏变窄；向右拖相反），左栏为星号宽度吸收剩余；
+    // 中栏夹在自身最小宽与「左栏不低于最小宽」之间。
+    private void OnLeftSplitterDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        FitColumnsToWidth();
+        double max = ActualWidth - 44 - 16 - LeftColumn.MinWidth - RenameColumn.ActualWidth;
+        double width = Math.Clamp(InputColumn.Width.Value - e.HorizontalChange,
+                                  InputColumn.MinWidth, Math.Max(InputColumn.MinWidth, max));
+        _inputPreferred = width;
+        InputColumn.Width = new GridLength(width);
+    }
+
+    // 右分隔条：只在中栏与右栏之间转移宽度（向左拖右栏变宽、中栏变窄；向右拖相反），
+    // 两栏总宽不变所以左栏不动；右栏夹在自身最小宽与「中栏不低于最小宽」之间。
+    private void OnRightSplitterDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        FitColumnsToWidth();
+        double total = InputColumn.Width.Value + RenameColumn.Width.Value;
+        double max = Math.Max(RenameColumn.MinWidth, total - InputColumn.MinWidth);
+        double width = Math.Clamp(RenameColumn.Width.Value - e.HorizontalChange, RenameColumn.MinWidth, max);
+        _inputPreferred = total - width;
+        _renamePreferred = width;
+        InputColumn.Width = new GridLength(_inputPreferred);
+        RenameColumn.Width = new GridLength(width);
+    }
+
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        LogRow.MaxHeight = Math.Max(80, e.NewSize.Height * 0.6);
+        FitColumnsToWidth();
+    }
+
+    // 按当前可用宽度排布中栏与右栏：放不下时先把右栏、再把中栏压向各自最小宽（只临时压缩显示，
+    // 不改目标宽度，窗口变宽后恢复），避免左栏被挤破或右栏溢出到窗口外。
+    private void FitColumnsToWidth()
+    {
+        // Window.ActualWidth 含窗口边框；减去边框 16 与 RootGrid 外边距 28 得到三栏可用宽度。
+        // 不能用 RootGrid.ActualWidth：栏宽总和超出可用宽度时它会等于溢出的期望宽度，看不出溢出。
+        double grid = ActualWidth - 44;
+        if (grid <= 0)
+            return;
+        double maxSum = grid - 16 - LeftColumn.MinWidth;
+        double mid = _inputPreferred;
+        double right = _renamePreferred;
+        if (mid + right > maxSum)
+        {
+            double overflow = mid + right - maxSum;
+            double shrinkRight = Math.Min(overflow, Math.Max(0, right - RenameColumn.MinWidth));
+            right -= shrinkRight;
+            overflow -= shrinkRight;
+            mid -= Math.Min(overflow, Math.Max(0, mid - InputColumn.MinWidth));
+        }
+        InputColumn.Width = new GridLength(mid);
+        RenameColumn.Width = new GridLength(right);
     }
 
     // ---- 恢复窗口几何（逐项校验，与 setting.ini 其余项同款静默回退语义）----

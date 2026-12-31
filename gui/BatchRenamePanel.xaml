@@ -133,8 +133,8 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Border Grid.Row="0" Background="White" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
-                        Padding="12,0,12,0">
+                <Border Grid.Row="0" Background="White"
+                        Padding="0,0,12,0">
                     <StackPanel x:Name="TabBar" Orientation="Horizontal"/>
                 </Border>
                 <Border Grid.Row="1" Background="White" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
@@ -145,43 +145,59 @@
                             <Border BorderBrush="#D0D0D0" BorderThickness="1" CornerRadius="2" Padding="10,10,10,8" Margin="0,8,0,10">
                                 <StackPanel>
                                     <TextBlock Text="文件名" Background="White" Padding="4,0" Margin="0,-18,0,2" HorizontalAlignment="Left"/>
-                                    <WrapPanel MinHeight="28">
-                                        <RadioButton x:Name="WholeNameUpperRadio" Content="文件名改成大写" Tag="upper" GroupName="WholeName"
-                                                     VerticalAlignment="Center" Click="OnWholeNameClick"/>
-                                        <RadioButton x:Name="WholeNameLowerRadio" Content="文件名改成小写" Tag="lower" GroupName="WholeName"
-                                                     VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeNameClick"/>
-                                        <RadioButton x:Name="WholeNameTitleRadio" Content="文件名中单词第一个字母大写" Tag="title" GroupName="WholeName"
-                                                     VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeNameClick"/>
-                                    </WrapPanel>
+                                    <Grid MinHeight="28">
+                                        <StackPanel Orientation="Horizontal">
+                                            <RadioButton x:Name="WholeNameUpperRadio" Content="文件名改成大写" Tag="upper" GroupName="WholeName"
+                                                         VerticalAlignment="Center" Click="OnWholeNameClick"/>
+                                            <RadioButton x:Name="WholeNameLowerRadio" Content="文件名改成小写" Tag="lower" GroupName="WholeName"
+                                                         VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeNameClick"/>
+                                            <RadioButton x:Name="WholeNameTitleRadio" Content="文件名首字母大写" Tag="title" GroupName="WholeName"
+                                                         VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeNameClick"/>
+                                        </StackPanel>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
                             <Border BorderBrush="#D0D0D0" BorderThickness="1" CornerRadius="2" Padding="10,10,10,8" Margin="0,8,0,0">
                                 <StackPanel>
                                     <TextBlock Text="扩展名" Background="White" Padding="4,0" Margin="0,-18,0,2" HorizontalAlignment="Left"/>
-                                    <StackPanel Orientation="Horizontal" MinHeight="28">
-                                        <RadioButton x:Name="WholeExtUpperRadio" Content="扩展名改成大写" Tag="upper" GroupName="WholeExt"
-                                                     VerticalAlignment="Center" Click="OnWholeExtClick"/>
-                                        <RadioButton x:Name="WholeExtLowerRadio" Content="扩展名改成小写" Tag="lower" GroupName="WholeExt"
-                                                     VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeExtClick"/>
-                                        <RadioButton x:Name="WholeExtCustomRadio" Content="扩展名改成" Tag="custom" GroupName="WholeExt"
-                                                     VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeExtClick"/>
-                                    </StackPanel>
-                                    <TextBox x:Name="WholeExtCustomInput" Width="120" HorizontalAlignment="Left" Margin="0,4,0,0"
-                                             TextChanged="OnWholeExtCustomChanged"/>
+                                    <Grid MinHeight="28">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal">
+                                            <RadioButton x:Name="WholeExtUpperRadio" Content="扩展名改成大写" Tag="upper" GroupName="WholeExt"
+                                                         VerticalAlignment="Center" Click="OnWholeExtClick"/>
+                                            <RadioButton x:Name="WholeExtLowerRadio" Content="扩展名改成小写" Tag="lower" GroupName="WholeExt"
+                                                         VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeExtClick"/>
+                                            <RadioButton x:Name="WholeExtCustomRadio" Content="扩展名改成" Tag="custom" GroupName="WholeExt"
+                                                         VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeExtClick"/>
+                                        </StackPanel>
+                                        <TextBox x:Name="WholeExtCustomInput" Grid.Column="1" MinWidth="60" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                 TextChanged="OnWholeExtCustomChanged"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
 
                         <!-- 替换页 -->
                         <StackPanel x:Name="ReplacePanel" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
+                            <Grid Margin="0,0,0,8" MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="把" VerticalAlignment="Center" Width="40"/>
-                                <TextBox x:Name="ReplaceFindInput" Width="220" TextChanged="OnRuleChanged"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
+                                <TextBox x:Name="ReplaceFindInput" Grid.Column="1" TextChanged="OnRuleChanged"/>
+                            </Grid>
+                            <Grid Margin="0,0,0,8" MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="替换为" VerticalAlignment="Center" Width="40"/>
-                                <TextBox x:Name="ReplaceWithInput" Width="220" TextChanged="OnRuleChanged"/>
-                            </StackPanel>
+                                <TextBox x:Name="ReplaceWithInput" Grid.Column="1" TextChanged="OnRuleChanged"/>
+                            </Grid>
                             <StackPanel Orientation="Horizontal" MinHeight="28">
                                 <CheckBox x:Name="ReplaceRegexCheck" Content="使用正则表达式" VerticalAlignment="Center"
                                           Click="OnRuleChanged"/>
@@ -208,7 +224,7 @@
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" MinHeight="28">
                                 <TextBlock Text="开始于" VerticalAlignment="Center" Width="40"/>
-                                <Border Style="{StaticResource SpinBox}" Width="64">
+                                <Border Style="{StaticResource SpinBox}" Width="48">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -229,7 +245,7 @@
                                     </Grid>
                                 </Border>
                                 <TextBlock Text="增量" VerticalAlignment="Center" Margin="16,0,0,0" Width="32"/>
-                                <Border Style="{StaticResource SpinBox}" Width="64">
+                                <Border Style="{StaticResource SpinBox}" Width="48">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -250,7 +266,7 @@
                                     </Grid>
                                 </Border>
                                 <TextBlock Text="位数" VerticalAlignment="Center" Margin="16,0,0,0" Width="32"/>
-                                <Border Style="{StaticResource SpinBox}" Width="64">
+                                <Border Style="{StaticResource SpinBox}" Width="48">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -276,18 +292,32 @@
 
                         <!-- 添加页 -->
                         <StackPanel x:Name="AddPanel" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
+                            <Grid Margin="0,0,0,8" MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="文件名前添加" VerticalAlignment="Center"/>
-                                <TextBox x:Name="AddPrefixInput" Width="190" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
+                                <TextBox x:Name="AddPrefixInput" Grid.Column="1" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
+                            </Grid>
+                            <Grid Margin="0,0,0,8" MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="文件名后添加" VerticalAlignment="Center"/>
-                                <TextBox x:Name="AddSuffixInput" Width="190" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" MinHeight="28">
+                                <TextBox x:Name="AddSuffixInput" Grid.Column="1" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
+                            </Grid>
+                            <Grid MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <CheckBox x:Name="AddByPosCheck" Content="扩展添加：从文件名第" VerticalAlignment="Center"
                                           Click="OnRuleChanged"/>
-                                <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
+                                <Border Grid.Column="1" Style="{StaticResource SpinBox}" Width="48" Margin="6,0,6,0">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -307,21 +337,25 @@
                                         </Border>
                                     </Grid>
                                 </Border>
-                                <TextBlock Text="个字符后插入" VerticalAlignment="Center"/>
-                            </StackPanel>
-                            <TextBox x:Name="AddPosTextInput" Width="190" HorizontalAlignment="Left" Margin="0,4,0,0" TextChanged="OnRuleChanged"/>
+                                <TextBlock Grid.Column="2" Text="个字符后插入" VerticalAlignment="Center"/>
+                                <TextBox x:Name="AddPosTextInput" Grid.Column="3" MinWidth="60" VerticalAlignment="Center" Margin="6,0,0,0" TextChanged="OnRuleChanged"/>
+                            </Grid>
                         </StackPanel>
 
                         <!-- 删除页 -->
                         <StackPanel x:Name="DelPanel" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
+                            <Grid Margin="0,0,0,8" MinHeight="28">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="删除文件名中的" VerticalAlignment="Center"/>
-                                <TextBox x:Name="DelKeywordInput" Width="220" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
-                            </StackPanel>
+                                <TextBox x:Name="DelKeywordInput" Grid.Column="1" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
+                            </Grid>
                             <StackPanel Orientation="Horizontal" MinHeight="28">
                                 <CheckBox x:Name="DelByPosCheck" Content="扩展删除：从文件名第" VerticalAlignment="Center"
                                           Click="OnRuleChanged"/>
-                                <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
+                                <Border Style="{StaticResource SpinBox}" Width="48" Margin="6,0,6,0">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -342,7 +376,7 @@
                                     </Grid>
                                 </Border>
                                 <TextBlock Text="个字符起，共删除" VerticalAlignment="Center"/>
-                                <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
+                                <Border Style="{StaticResource SpinBox}" Width="48" Margin="6,0,6,0">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
