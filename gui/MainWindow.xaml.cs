@@ -522,6 +522,9 @@ public partial class MainWindow : Window
             HideDropOverlay();
     }
 
+    // 窗口失去激活（如拖拽未松手时 Alt+Tab 切走）：立即隐藏遮罩；切回后若仍在拖拽，下一次 DragOver 重新显示
+    private void OnDeactivated(object sender, EventArgs e) => HideDropOverlay();
+
     private void HandleDragOver(DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop))

@@ -7,6 +7,7 @@
         MinWidth="1000" MinHeight="644"
         AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" PreviewDragLeave="OnDragLeave"
         Closing="OnClosing"
+        Deactivated="OnDeactivated"
         SizeChanged="OnWindowSizeChanged">
     <Window.Resources>
         <!-- 工单 12：经典主题下控件文字默认顶对齐，显式垂直居中，不依赖系统主题 -->
