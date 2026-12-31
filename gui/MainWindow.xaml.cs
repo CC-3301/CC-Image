@@ -659,7 +659,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // 「打开」：弹出非模态批量重命名窗口；已打开则激活；主窗口任务运行中也可打开，后台任务照常执行
+    // 「打开」：弹出非模态批量重命名窗口；已打开则激活；不设 Owner，避免关闭时联动主窗口最小化
     private void OnOpenBatchRename(object sender, RoutedEventArgs e)
     {
         if (_batchRenameWindow != null)
@@ -667,9 +667,16 @@ public partial class MainWindow : Window
             _batchRenameWindow.Activate();
             return;
         }
-        var dlg = new BatchRenameWindow { Owner = this };
+        var dlg = new BatchRenameWindow();
         dlg.Closed += (_, _) => _batchRenameWindow = null;
         _batchRenameWindow = dlg;
+        // 居中于主窗口；主窗口最大化或最小化时居中于主屏工作区
+        var area = WindowState == WindowState.Normal && IsVisible
+            ? new Rect(Left, Top, ActualWidth, ActualHeight)
+            : SystemParameters.WorkArea;
+        dlg.WindowStartupLocation = WindowStartupLocation.Manual;
+        dlg.Left = area.Left + (area.Width - dlg.Width) / 2;
+        dlg.Top = area.Top + (area.Height - dlg.Height) / 2;
         dlg.Show();
     }
 
@@ -690,6 +697,8 @@ public partial class MainWindow : Window
     // ---- 工单 14 + 25：退出时保存设置（含窗口几何）----
     private void OnClosing(object sender, CancelEventArgs e)
     {
+        // 批量重命名窗口不设 Owner，主窗口关闭时手动一并关闭
+        _batchRenameWindow?.Close();
         // 从已存设置出发：引擎缺失等场景读不到模型项时，旧值不丢（逐项覆盖）
         var s = SettingsStore.Load();
 
