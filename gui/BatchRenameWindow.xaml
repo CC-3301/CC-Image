@@ -136,7 +136,6 @@
                             <TextBox x:Name="SeqTemplateInput" Width="220" TextChanged="OnRuleChanged"/>
                             <Button x:Name="SeqAddPresetButton" Content="添加到 →" Style="{StaticResource LinkButton}"
                                     Margin="8,0,0,0" Click="OnAddPreset"/>
-                            <TextBlock Text="预设" VerticalAlignment="Center" Margin="16,0,0,0"/>
                             <Button x:Name="SeqPresetButton" Content="预设 ▾" Width="90" Height="28" Margin="8,0,0,0"
                                     Click="OnTogglePresetPopup"/>
                             <Popup x:Name="SeqPresetPopup" PlacementTarget="{Binding ElementName=SeqPresetButton}"
@@ -234,9 +233,6 @@
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HasError}" Value="True">
                                                 <Setter Property="Background" Value="#FDECEA"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding Executed}" Value="True">
-                                                <Setter Property="Background" Value="#EEF7EE"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>

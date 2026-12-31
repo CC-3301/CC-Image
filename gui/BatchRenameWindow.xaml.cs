@@ -28,7 +28,6 @@ public sealed class BatchRenameRow
     public string Directory { get; init; } = "";
     public string Error { get; init; }
     public bool HasError => Error != null;
-    public bool Executed { get; init; }
     // 悬浮在任意一列都显示不合格原因；合格时显示单元格本身内容
     public string NameTip => Error ?? Name;
     public string NewNameTip => Error ?? NewName;
@@ -110,9 +109,7 @@ public partial class BatchRenameWindow : Window
     private bool _suppressRuleEvents = true;
     private bool _executing;
 
-    // 最近一次执行成功改名的行（执行后显示浅绿底）与最近一次执行的撤销记录
-    private bool _justExecuted;
-    private readonly HashSet<BatchRenameItem> _executedItems = new();
+    // 最近一次执行的撤销记录
     private List<UndoEntry> _undo;
 
     public BatchRenameWindow()
@@ -301,7 +298,6 @@ public partial class BatchRenameWindow : Window
         _tabEnabled[id] = box.IsChecked == true;
         if (_tabTitles.TryGetValue(id, out var title))
             title.Foreground = _tabEnabled[id] ? Brushes.Black : TabOffBrush;
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -363,8 +359,7 @@ public partial class BatchRenameWindow : Window
                 insertAt--;
             _tabOrder.Insert(Math.Clamp(insertAt, 0, _tabOrder.Count), id);
             RenderTabs();
-            ResetExecutedMark();
-            RefreshView();
+                RefreshView();
         }
         else if (_activeTab != id)
         {
@@ -404,9 +399,8 @@ public partial class BatchRenameWindow : Window
     private void OnAddPreset(object sender, RoutedEventArgs e)
     {
         var template = SeqTemplateInput.Text;
-        if (template.Length == 0)
+        if (template.Length == 0 || _presets.Contains(template))
             return;
-        _presets.RemoveAll(x => x == template);
         _presets.Insert(0, template);
         if (SeqPresetPopup.IsOpen)
             BuildPresetList();
@@ -466,8 +460,7 @@ public partial class BatchRenameWindow : Window
             return;
         SeqTemplateInput.Text = template;
         SeqPresetPopup.IsOpen = false;
-        // 模板没变时不会触发 TextChanged，这里统一重置执行标记并刷新
-        ResetExecutedMark();
+        // 模板没变时不会触发 TextChanged，这里统一刷新
         RefreshView();
     }
 
@@ -497,7 +490,6 @@ public partial class BatchRenameWindow : Window
     {
         if (_suppressRuleEvents)
             return;
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -509,7 +501,6 @@ public partial class BatchRenameWindow : Window
             return;
         if (int.TryParse(SeqStartInput.Text, out var value))
             _seqStart = Math.Max(0, value);
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -521,7 +512,6 @@ public partial class BatchRenameWindow : Window
             return;
         if (int.TryParse(SeqStepInput.Text, out var value))
             _seqStep = Math.Max(1, value);
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -533,7 +523,6 @@ public partial class BatchRenameWindow : Window
             return;
         if (int.TryParse(SeqDigitsInput.Text, out var value))
             _seqDigits = Math.Clamp(value, 1, 9);
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -545,7 +534,6 @@ public partial class BatchRenameWindow : Window
             return;
         if (int.TryParse(AddPosInput.Text, out var value))
             _addPos = Math.Max(0, value);
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -557,7 +545,6 @@ public partial class BatchRenameWindow : Window
             return;
         if (int.TryParse(DelPosInput.Text, out var value))
             _delPos = Math.Max(1, value);
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -569,7 +556,6 @@ public partial class BatchRenameWindow : Window
             return;
         if (int.TryParse(DelCountInput.Text, out var value))
             _delCount = Math.Max(0, value);
-        ResetExecutedMark();
         RefreshView();
     }
 
@@ -600,7 +586,6 @@ public partial class BatchRenameWindow : Window
                 added++;
             }
         }
-        ResetExecutedMark();
         RefreshView();
         SetStatus(added > 0 ? $"已添加 {added} 个文件" : "所选文件已在列表中，未重复添加", StatusKind.Info);
     }
@@ -627,7 +612,6 @@ public partial class BatchRenameWindow : Window
                 NewName = preview.NewName,
                 Directory = item.Directory,
                 Error = preview.Error,
-                Executed = _justExecuted && _executedItems.Contains(item),
             });
         }
         _rows = rows;
@@ -654,12 +638,6 @@ public partial class BatchRenameWindow : Window
         TabBar.IsEnabled = !_executing;
         RulePanelsRoot.IsEnabled = !_executing;
         HeaderBar.IsEnabled = !_executing;
-    }
-
-    private void ResetExecutedMark()
-    {
-        _justExecuted = false;
-        _executedItems.Clear();
     }
 
     private void UpdateSortHeaders()
@@ -702,7 +680,6 @@ public partial class BatchRenameWindow : Window
             _sortColumn = column;
             _sortAscending = true;
         }
-        ResetExecutedMark();
         RefreshView();
         UpdateSortHeaders();
     }
@@ -725,7 +702,6 @@ public partial class BatchRenameWindow : Window
     {
         _items.Clear();
         _paths.Clear();
-        ResetExecutedMark();
         RefreshView();
         SetStatus("已清空文件列表", StatusKind.Info);
     }
@@ -755,7 +731,6 @@ public partial class BatchRenameWindow : Window
         var clearAfter = rules.ClearAfter;
         var overwrite = rules.Overwrite;
         var undoEntries = new List<UndoEntry>();
-        var executed = new HashSet<BatchRenameItem>();
         var ok = 0;
         var fail = 0;
         var overwritten = 0;
@@ -771,7 +746,6 @@ public partial class BatchRenameWindow : Window
                 var directory = item.Directory;
                 var oldFull = item.FullPath;
                 var newFull = Path.Combine(directory, newName);
-                var recycled = false;
                 try
                 {
                     if (string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
@@ -785,7 +759,8 @@ public partial class BatchRenameWindow : Window
                         if (overwrite && File.Exists(targetExtended))
                         {
                             BatchRenameRecycle.RecycleFile(newFull);
-                            recycled = true;
+                            // 移入回收站成功即计入已覆盖；随后改名失败仍记该文件失败
+                            overwritten++;
                         }
                         File.Move(BatchRenamePath.ToExtended(oldFull), targetExtended);
                     }
@@ -794,11 +769,8 @@ public partial class BatchRenameWindow : Window
                     item.Name = newName;
                     item.FullPath = newFull;
                     item.LastNewName = newName;
-                    executed.Add(item);
                     undoEntries.Add(new UndoEntry { Directory = directory, OldName = oldName, NewName = newName });
                     ok++;
-                    if (recycled)
-                        overwritten++;
                 }
                 catch (Exception)
                 {
@@ -814,10 +786,6 @@ public partial class BatchRenameWindow : Window
                 _items.Clear();
                 _paths.Clear();
             }
-            ResetExecutedMark();
-            _justExecuted = true;
-            foreach (var item in executed)
-                _executedItems.Add(item);
         }
         finally
         {
@@ -875,8 +843,7 @@ public partial class BatchRenameWindow : Window
             }
             // 撤销后记录作废，按钮禁用
             _undo = null;
-            ResetExecutedMark();
-        }
+            }
         finally
         {
             SetBusy(false);
