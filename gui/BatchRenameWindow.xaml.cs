@@ -61,7 +61,7 @@ public partial class BatchRenameWindow : Window
     private static readonly Brush TabInactiveBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEC));
     private static readonly Brush TabBorderBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0xC6, 0xC6));
     private static readonly Brush TabOffBrush = new SolidColorBrush(Color.FromRgb(0x99, 0x99, 0x99));
-    private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55));
+    private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x33, 0x33, 0x33));
     private static readonly Brush StatusSuccessForeground = new SolidColorBrush(Color.FromRgb(0x1B, 0x5E, 0x20));
     private static readonly Brush StatusErrorForeground = new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C));
     private static readonly Brush SortArrowBrush = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A));
@@ -666,12 +666,21 @@ public partial class BatchRenameWindow : Window
     private void SetStatus(string text, StatusKind kind)
     {
         StatusText.Text = text;
-        StatusText.Foreground = kind switch
+        switch (kind)
         {
-            StatusKind.Success => StatusSuccessForeground,
-            StatusKind.Error => StatusErrorForeground,
-            _ => StatusInfoForeground
-        };
+            case StatusKind.Success:
+                StatusText.Foreground = StatusSuccessForeground;
+                StatusDot.Foreground = StatusSuccessForeground;
+                break;
+            case StatusKind.Error:
+                StatusText.Foreground = StatusErrorForeground;
+                StatusDot.Foreground = StatusErrorForeground;
+                break;
+            default:
+                StatusText.Foreground = StatusInfoForeground;
+                StatusDot.Foreground = StatusSuccessForeground;
+                break;
+        }
     }
 
     // 点列头：点当前列切换升序 / 降序，点其它列改为该列升序

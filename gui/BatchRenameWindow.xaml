@@ -106,7 +106,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Border Grid.Row="0" Background="#F7F7F7" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
+            <Border Grid.Row="0" Background="White" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
                     Padding="12,0,12,0">
                 <StackPanel x:Name="TabBar" Orientation="Horizontal"/>
             </Border>
@@ -280,10 +280,14 @@
                       Margin="14,0,0,0" Click="OnOptionChanged"/>
         </StackPanel>
 
-        <!-- 底部状态栏：透明底 + 顶部 1px 浅灰分隔线，文字颜色区分状态（信息 #555555、成功绿字、失败与错误红字） -->
+        <!-- 底部状态栏：透明底 + 贯通分隔线；固定高 30 垂直居中；状态圆点（绿=信息/成功、红=错误）+ 文字 -->
         <Border x:Name="StatusBar" Grid.Row="4" Background="Transparent" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0"
-                Padding="10,5" Margin="0,8,0,0">
-            <TextBlock x:Name="StatusText" Text="就绪" Foreground="#555555" FontSize="12"/>
+                Height="30" Padding="12,0">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="StatusDot" Text="●" FontSize="12" Foreground="#1B5E20"
+                           VerticalAlignment="Center" Margin="0,0,7,0"/>
+                <TextBlock x:Name="StatusText" Text="就绪" Foreground="#333333" FontSize="12" VerticalAlignment="Center"/>
+            </StackPanel>
         </Border>
 
         <!-- 拖拽悬停遮罩：文件拖到窗口上方未松手时覆盖整个内容区 -->
