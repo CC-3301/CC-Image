@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using System.ComponentModel;
 using Microsoft.Win32;
 
@@ -62,10 +63,13 @@ public partial class MainWindow : Window
     private EngineRunner _runner;
     // 批量重命名窗口（非模态，同一时间只开一个，随主窗口关闭）
     private BatchRenameWindow _batchRenameWindow;
+    // 拖拽遮罩兜底计时：拖到其它窗口标题栏等非客户区时收不到 DragLeave，定期检查光标是否已离开主窗口
+    private readonly DispatcherTimer _dropOverlayGuard = new() { Interval = TimeSpan.FromMilliseconds(80) };
 
     public MainWindow()
     {
         InitializeComponent();
+        _dropOverlayGuard.Tick += OnDropOverlayGuardTick;
         // 工单 31：标题带版本号（唯一来源 csproj <Version>，发版只改一处）
         var ver = typeof(MainWindow).Assembly.GetName().Version;
         Title = $"ImageUpscale 图像超分工具 v{ver?.ToString(3) ?? "?"}";
@@ -485,7 +489,7 @@ public partial class MainWindow : Window
         }
         e.Effects = DragDropEffects.Copy;
         e.Handled = true;
-        DropOverlay.Visibility = Visibility.Visible;
+        ShowDropOverlay();
     }
 
     private void HandleDrop(DragEventArgs e)
@@ -500,7 +504,29 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HideDropOverlay() => DropOverlay.Visibility = Visibility.Collapsed;
+    private void ShowDropOverlay()
+    {
+        DropOverlay.Visibility = Visibility.Visible;
+        _dropOverlayGuard.Start();
+    }
+
+    private void HideDropOverlay()
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+        _dropOverlayGuard.Stop();
+    }
+
+    private void OnDropOverlayGuardTick(object sender, EventArgs e)
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            HideDropOverlay();
+            return;
+        }
+        var pos = Mouse.GetPosition(this);
+        if (pos.X < 0 || pos.Y < 0 || pos.X > ActualWidth || pos.Y > ActualHeight)
+            HideDropOverlay();
+    }
 
     private async void OnStart(object sender, RoutedEventArgs e)
     {
