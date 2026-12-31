@@ -139,4 +139,82 @@ public class EngineRunnerTests
         }, view.Logs);
         Assert.Equal(new[] { "第 1/1 项失败" }, view.ProgressTexts);
     }
+
+    [Fact]
+    public async Task 非图片文件项跳过不调引擎并写日志且进度按项推进()
+    {
+        var engine = new FakeEngineAdapter();
+        engine.Scripts.Add((onEvent, onOut, onErr) => 0);
+        var view = new RecordingRunView();
+        var runner = new EngineRunner(engine, view);
+        var skipped = new EngineRunItem
+        {
+            Path = @"C:\in\b.txt",
+            Args = new[] { "-i", "b.txt" },
+            StartLog = "开始：b.txt（模型A）",
+        };
+
+        var result = await runner.RunAsync(new[] { Item("a"), skipped });
+
+        Assert.True(result.AllSucceeded);
+        Assert.False(result.Cancelled);
+        Assert.Equal(0, result.FailedIndex);
+        Assert.Single(engine.RunCalls);
+        Assert.Equal(new[] { "-i", "a" }, engine.RunCalls[0]);
+        Assert.Equal(new[]
+        {
+            "—— 第 1/2 项 ——", "开始：a.png（模型A）",
+            "引擎退出码 0 —— 处理完成",
+            "—— 第 2/2 项 ——",
+            "已跳过：C:\\in\\b.txt（非图片文件）",
+        }, view.Logs);
+        Assert.Equal(new[] { 1, 2 }, view.BegunItems);
+    }
+
+    [Fact]
+    public async Task 非图片文件单一项跳过时只写跳过日志且没有分隔头()
+    {
+        var engine = new FakeEngineAdapter();
+        var view = new RecordingRunView();
+        var runner = new EngineRunner(engine, view);
+        var skipped = new EngineRunItem
+        {
+            Path = @"C:\in\b.mp4",
+            Args = Array.Empty<string>(),
+            StartLog = "开始：b.mp4（模型A）",
+        };
+
+        var result = await runner.RunAsync(new[] { skipped });
+
+        Assert.True(result.AllSucceeded);
+        Assert.Empty(engine.RunCalls);
+        Assert.Equal(new[] { "已跳过：C:\\in\\b.mp4（非图片文件）" }, view.Logs);
+        Assert.Equal(new[] { 1 }, view.BegunItems);
+    }
+
+    [Fact]
+    public async Task 文件夹项即使名称带图片扩展名也照常调引擎()
+    {
+        var engine = new FakeEngineAdapter();
+        engine.Scripts.Add((onEvent, onOut, onErr) => 0);
+        var view = new RecordingRunView();
+        var runner = new EngineRunner(engine, view);
+        var folder = new EngineRunItem
+        {
+            Path = @"C:\in\cover.jpg",
+            IsFolder = true,
+            Args = new[] { "-i", "cover.jpg" },
+            StartLog = "开始：cover.jpg（模型A）",
+        };
+
+        var result = await runner.RunAsync(new[] { folder });
+
+        Assert.True(result.AllSucceeded);
+        Assert.Single(engine.RunCalls);
+        Assert.Equal(new[]
+        {
+            "开始：cover.jpg（模型A）",
+            "引擎退出码 0 —— 处理完成",
+        }, view.Logs);
+    }
 }

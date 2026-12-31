@@ -20,6 +20,7 @@
   <ItemGroup>
     <Compile Include="..\..\gui\EngineArgs.cs" Link="gui\EngineArgs.cs" />
     <Compile Include="..\..\gui\EngineOutputAdapter.cs" Link="gui\EngineOutputAdapter.cs" />
+    <Compile Include="..\..\gui\InputListLogic.cs" Link="gui\InputListLogic.cs" />
     <Compile Include="..\..\gui\EngineEvent.cs" Link="gui\EngineEvent.cs" />
     <Compile Include="..\..\gui\ModelEntry.cs" Link="gui\ModelEntry.cs" />
     <Compile Include="..\..\gui\EngineAdapter.cs" Link="gui\EngineAdapter.cs" />

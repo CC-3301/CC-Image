@@ -10,45 +10,23 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
-using Microsoft.Win32;
 
 namespace CcImageGui;
 
-// 文件列表的底层一行：名称含扩展名，路径列显示所在目录；执行改名后名称与路径同步更新
-public sealed class BatchRenameItem
-{
-    public string FullPath { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string Directory { get; set; } = "";
-    public bool IsFolder { get; set; }
-    // 上次预览得到的新名称（「新名称」列排序键，避免排序与序号互相递归）
-    public string LastNewName { get; set; } = "";
-}
-
-// 列表显示的一行：名称、新名称、路径与校验结果
+// 新名称预览的一行：旧名称、新名称与校验结果
 public sealed class BatchRenameRow
 {
-    public BatchRenameItem Item { get; init; }
     public string Name { get; init; } = "";
     public string NewName { get; init; } = "";
-    public string Directory { get; init; } = "";
     public string Error { get; init; }
     public bool HasError => Error != null;
     // 悬浮在任意一列都显示不合格原因；合格时显示单元格本身内容
     public string NameTip => Error ?? Name;
     public string NewNameTip => Error ?? NewName;
-    public string PathTip => Error ?? Directory;
 }
 
-public partial class BatchRenameWindow : Window
+public partial class BatchRenamePanel : UserControl
 {
-    private enum SortColumn
-    {
-        Name,
-        NewName,
-        Path,
-    }
-
     private enum StatusKind
     {
         Info,
@@ -62,12 +40,6 @@ public partial class BatchRenameWindow : Window
     private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x33, 0x33, 0x33));
     private static readonly Brush StatusSuccessForeground = new SolidColorBrush(Color.FromRgb(0x1B, 0x5E, 0x20));
     private static readonly Brush StatusErrorForeground = new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C));
-    private static readonly Brush SortArrowBrush = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A));
-
-    private readonly List<BatchRenameItem> _items = new();
-
-    // 按完整路径去重（Windows 大小写不敏感）
-    private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
 
     // 页签顺序、启用勾选与当前页
     private readonly List<string> _tabOrder = new();
@@ -100,7 +72,7 @@ public partial class BatchRenameWindow : Window
     private double[] _dragCenters;
     private TranslateTransform _dragTransform;
 
-    // 批量重命名规则的唯一持有对象：界面改动同步进它，关闭时整块落盘
+    // 批量重命名规则的唯一持有对象：界面改动同步进它，宿主窗口退出时整块落盘
     private BatchRenameRules _rules = new();
 
     // 序号页预设列表
@@ -114,9 +86,6 @@ public partial class BatchRenameWindow : Window
     private int _delPos = 1;
     private int _delCount = 1;
 
-    private SortColumn _sortColumn = SortColumn.Name;
-    private bool _sortAscending = true;
-
     private BatchRenamePlan _plan = new();
     private bool _suppressRuleEvents = true;
     private bool _executing;
@@ -124,7 +93,17 @@ public partial class BatchRenameWindow : Window
     // 最近一次执行的撤销记录
     private List<BatchRenameUndoEntry> _undo;
 
-    public BatchRenameWindow()
+    // 宿主窗口注入：共享输入列表的读取、改名回写、清空与按序号移除
+    private Func<IReadOnlyList<InputItem>> _getInputs;
+    private Action<IReadOnlyList<BatchRenameUndoEntry>> _onRenamed;
+    private Action<IReadOnlyList<BatchRenameUndoEntry>> _onReverted;
+    private Action _onClearInputs;
+    private Action<int> _onRemoveInput;
+
+    // 执行态变化：宿主据此灰置开始处理 / 取消 / 输入列表控件与拖入
+    public event Action<bool> ExecutingChanged;
+
+    public BatchRenamePanel()
     {
         InitializeComponent();
         LoadSettings();
@@ -135,8 +114,55 @@ public partial class BatchRenameWindow : Window
         UpdateActivePanel();
         _suppressRuleEvents = false;
         RefreshView();
-        UpdateSortHeaders();
     }
+
+    // ---------- 与宿主窗口的接线 ----------
+
+    // 绑定共享输入列表的读取、改名回写、清空列表与按序号移除
+    public void Attach(Func<IReadOnlyList<InputItem>> getInputs,
+        Action<IReadOnlyList<BatchRenameUndoEntry>> onRenamed,
+        Action<IReadOnlyList<BatchRenameUndoEntry>> onReverted,
+        Action onClearInputs,
+        Action<int> onRemoveInput)
+    {
+        _getInputs = getInputs;
+        _onRenamed = onRenamed;
+        _onReverted = onReverted;
+        _onClearInputs = onClearInputs;
+        _onRemoveInput = onRemoveInput;
+        RefreshView();
+    }
+
+    // 输入列表变化后重建预览
+    public void SyncInputs() => RefreshView();
+
+    // 宿主侧（添加 / 清空）的信息类状态提示
+    public void ShowInfo(string text) => SetStatus(text, StatusKind.Info);
+
+    // 宿主窗口退出时导出当前规则与页签配置
+    public BatchRenameRules ExportSettings()
+    {
+        var r = BuildRules();
+        r.TabOrder = string.Join(",", _tabOrder);
+        r.WholeEnabled = _tabEnabled[BatchRenameEvaluator.TabWhole];
+        r.ReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
+        r.SeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
+        r.AddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
+        r.DeleteEnabled = _tabEnabled[BatchRenameEvaluator.TabDelete];
+        r.SeqPresets = new List<string>(_presets);
+        return r;
+    }
+
+    // 点面板外收起预设下拉（点预设按钮本身时交给点击切换）
+    public void OnHostPreviewMouseDown()
+    {
+        if (SeqPresetPopup != null && SeqPresetPopup.IsOpen
+            && !SeqPresetButton.IsMouseOver && !SeqPresetPopup.IsMouseOver)
+            SeqPresetPopup.IsOpen = false;
+    }
+
+    // 宿主窗口失去激活时收起预设下拉
+    public void OnHostDeactivated() => ClosePresetPopup();
 
     // ---------- 设置读写 ----------
 
@@ -193,23 +219,6 @@ public partial class BatchRenameWindow : Window
 
         ClearAfterCheck.IsChecked = _rules.ClearAfter;
         OverwriteCheck.IsChecked = _rules.Overwrite;
-    }
-
-    protected override void OnClosed(EventArgs e)
-    {
-        ClosePresetPopup();
-        var s = SettingsStore.Load();
-        var r = BuildRules();
-        r.TabOrder = string.Join(",", _tabOrder);
-        r.WholeEnabled = _tabEnabled[BatchRenameEvaluator.TabWhole];
-        r.ReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
-        r.SeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
-        r.AddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
-        r.DeleteEnabled = _tabEnabled[BatchRenameEvaluator.TabDelete];
-        r.SeqPresets = new List<string>(_presets);
-        s.BatchRename = r;
-        SettingsStore.Save(s);
-        base.OnClosed(e);
     }
 
     // ---------- 规则读取 ----------
@@ -602,14 +611,6 @@ public partial class BatchRenameWindow : Window
             SeqPresetPopup.IsOpen = false;
     }
 
-    // 点窗口别处收起预设下拉（点预设按钮本身时交给点击切换）
-    private void OnWindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (SeqPresetPopup != null && SeqPresetPopup.IsOpen
-            && !SeqPresetButton.IsMouseOver && !SeqPresetPopup.IsMouseOver)
-            SeqPresetPopup.IsOpen = false;
-    }
-
     // ---------- 规则与选项事件 ----------
 
     private void OnRuleChanged(object sender, RoutedEventArgs e)
@@ -780,124 +781,48 @@ public partial class BatchRenameWindow : Window
 
     private void OnDelCountLostFocus(object sender, RoutedEventArgs e) => DelCountInput.Text = _delCount.ToString();
 
-    // ---------- 文件列表与预览 ----------
+    // ---------- 共享输入列表的新名称预览 ----------
 
-    // 加入文件与文件夹本身（文件夹不展开），按完整路径去重
-    private void AddPaths(IEnumerable<string> paths)
-    {
-        var added = 0;
-        foreach (var raw in paths)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                continue;
-            var full = BatchRenamePath.TryFullPath(raw);
-            if (full == null)
-                continue;
-            full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            // 根目录没有可改的名称，忽略
-            if (full.Length == 2 && full[1] == ':')
-                continue;
-            var name = Path.GetFileName(full);
-            if (name.Length == 0)
-                continue;
-            var directory = Path.GetDirectoryName(full) ?? "";
-            var canonical = directory.Length > 0 ? Path.Combine(directory, name) : name;
-            var extended = BatchRenamePath.ToExtended(canonical);
-            var isFolder = Directory.Exists(extended);
-            if (!isFolder && !File.Exists(extended))
-                continue;
-            if (!_paths.Add(canonical))
-                continue;
-            _items.Add(new BatchRenameItem
-            {
-                FullPath = canonical,
-                Name = name,
-                Directory = directory,
-                IsFolder = isFolder,
-                LastNewName = name,
-            });
-            added++;
-        }
-        RefreshView();
-        SetStatus(added > 0 ? $"已添加 {added} 项" : "所选项目已在列表中，未重复添加", StatusKind.Info);
-    }
-
+    // 按共享输入列表的当前顺序计算新名称；不提供列头排序
     private void RefreshView()
     {
-        var sorted = _sortAscending
-            ? _items.OrderBy(SortKey(), NaturalStringComparer.Instance).ToList()
-            : _items.OrderByDescending(SortKey(), NaturalStringComparer.Instance).ToList();
-
-        var inputs = sorted.Select(x => new BatchRenameInput
+        var inputs = new List<BatchRenameInput>();
+        foreach (var item in _getInputs?.Invoke() ?? Array.Empty<InputItem>())
         {
-            Name = x.Name,
-            Directory = x.Directory,
-            IsFolder = x.IsFolder,
-        }).ToList();
+            var full = item.Path;
+            inputs.Add(new BatchRenameInput
+            {
+                Name = Path.GetFileName(full),
+                Directory = Path.GetDirectoryName(full) ?? "",
+                IsFolder = item.IsFolder,
+            });
+        }
         _plan = BatchRenameEvaluator.BuildPlan(inputs, _tabOrder, _tabEnabled, BuildRules());
 
-        var rows = new List<BatchRenameRow>(sorted.Count);
-        for (var i = 0; i < sorted.Count; i++)
+        var rows = new List<BatchRenameRow>(inputs.Count);
+        for (var i = 0; i < inputs.Count; i++)
         {
-            var item = sorted[i];
             var step = _plan.Steps[i];
-            item.LastNewName = step.NewName;
             rows.Add(new BatchRenameRow
             {
-                Item = item,
-                Name = item.Name,
+                Name = inputs[i].Name,
                 NewName = step.NewName,
-                Directory = item.Directory,
                 Error = step.Error,
             });
         }
-        FileList.ItemsSource = rows;
+        PreviewList.ItemsSource = rows;
         UpdateInteraction();
     }
 
-    private Func<BatchRenameItem, string> SortKey() => _sortColumn switch
-    {
-        SortColumn.NewName => x => x.LastNewName,
-        SortColumn.Path => x => x.FullPath,
-        _ => x => x.Name,
-    };
-
     private void UpdateInteraction()
     {
-        AddButton.IsEnabled = !_executing;
-        ClearButton.IsEnabled = !_executing;
         UndoButton.IsEnabled = !_executing && _undo != null;
-        ExecuteButton.IsEnabled = !_executing && _items.Count > 0;
+        ExecuteButton.IsEnabled = !_executing && _plan.Steps.Count > 0;
         ClearAfterCheck.IsEnabled = !_executing;
         OverwriteCheck.IsEnabled = !_executing;
         TabBar.IsEnabled = !_executing;
         RulePanelsRoot.IsEnabled = !_executing;
-        HeaderBar.IsEnabled = !_executing;
-    }
-
-    private void UpdateSortHeaders()
-    {
-        NameHeader.Content = BuildHeaderContent("名称", SortColumn.Name);
-        NewNameHeader.Content = BuildHeaderContent("新名称", SortColumn.NewName);
-        PathHeader.Content = BuildHeaderContent("路径", SortColumn.Path);
-    }
-
-    // 列头文字 + 灰色排序箭头（升序 ▲ / 降序 ▼）
-    private object BuildHeaderContent(string label, SortColumn column)
-    {
-        if (_sortColumn != column)
-            return label;
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        panel.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
-        panel.Children.Add(new TextBlock
-        {
-            Text = _sortAscending ? "▲" : "▼",
-            Foreground = SortArrowBrush,
-            FontSize = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(3, 0, 0, 0)
-        });
-        return panel;
+        PreviewList.IsEnabled = !_executing;
     }
 
     private void SetStatus(string text, StatusKind kind)
@@ -920,71 +845,12 @@ public partial class BatchRenameWindow : Window
         }
     }
 
-    // 点列头：点当前列切换升序 / 降序，点其它列改为该列升序
-    private void ToggleSort(SortColumn column)
+    // 选中预览一行后按 Delete 移出共享输入列表；执行中由 _executing 守卫
+    private void OnPreviewListKeyDown(object sender, KeyEventArgs e)
     {
-        if (_sortColumn == column)
-            _sortAscending = !_sortAscending;
-        else
-        {
-            _sortColumn = column;
-            _sortAscending = true;
-        }
-        RefreshView();
-        UpdateSortHeaders();
-    }
-
-    private void OnSortByName(object sender, RoutedEventArgs e) => ToggleSort(SortColumn.Name);
-
-    private void OnSortByNewName(object sender, RoutedEventArgs e) => ToggleSort(SortColumn.NewName);
-
-    private void OnSortByPath(object sender, RoutedEventArgs e) => ToggleSort(SortColumn.Path);
-
-    // 「添加」弹出菜单，再按所选调用系统文件选择框或系统文件夹选择框
-    private void OnAdd(object sender, RoutedEventArgs e)
-    {
-        if (AddButton.ContextMenu == null)
+        if (_executing || e.Key != Key.Delete || PreviewList.SelectedIndex < 0)
             return;
-        AddButton.ContextMenu.PlacementTarget = AddButton;
-        AddButton.ContextMenu.Placement = PlacementMode.Bottom;
-        AddButton.ContextMenu.IsOpen = true;
-    }
-
-    private void OnAddFiles(object sender, RoutedEventArgs e)
-    {
-        var dlg = new OpenFileDialog
-        {
-            Title = "添加文件",
-            Multiselect = true,
-            Filter = "所有文件 (*.*)|*.*",
-        };
-        if (dlg.ShowDialog(this) == true)
-            AddPaths(dlg.FileNames);
-    }
-
-    private void OnAddFolder(object sender, RoutedEventArgs e)
-    {
-        var dlg = new OpenFolderDialog { Title = "添加文件夹" };
-        if (dlg.ShowDialog(this) == true)
-            AddPaths(new[] { dlg.FolderName });
-    }
-
-    private void OnClear(object sender, RoutedEventArgs e)
-    {
-        _items.Clear();
-        _paths.Clear();
-        RefreshView();
-        SetStatus("已清空文件列表", StatusKind.Info);
-    }
-
-    // 选中一行后按 Delete 移出列表；执行中由 _executing 守卫，避免与改名操作交叉
-    private void OnFileListKeyDown(object sender, KeyEventArgs e)
-    {
-        if (_executing || e.Key != Key.Delete || FileList.SelectedItem is not BatchRenameRow row)
-            return;
-        _items.Remove(row.Item);
-        _paths.Remove(row.Item.FullPath);
-        RefreshView();
+        _onRemoveInput?.Invoke(PreviewList.SelectedIndex);
         e.Handled = true;
     }
 
@@ -1016,30 +882,12 @@ public partial class BatchRenameWindow : Window
         try
         {
             result = BatchRenameExecutor.Execute(plan);
-            foreach (var entry in result.UndoEntries)
-            {
-                // 列表中仍存在的对应项同步改为新名
-                var oldFull = Path.Combine(entry.Directory, entry.OldName);
-                var newFull = Path.Combine(entry.Directory, entry.NewName);
-                _paths.Remove(oldFull);
-                _paths.Add(newFull);
-                var item = _items.FirstOrDefault(x =>
-                    string.Equals(x.Directory, entry.Directory, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(x.Name, entry.OldName, StringComparison.OrdinalIgnoreCase));
-                if (item != null)
-                {
-                    item.Name = entry.NewName;
-                    item.FullPath = newFull;
-                    item.LastNewName = entry.NewName;
-                }
-            }
+            // 宿主共享输入列表中仍存在的项同步改为新名
+            _onRenamed?.Invoke(result.UndoEntries);
             // 再次执行后旧记录作废：只保留本次成功改名的映射
             _undo = result.UndoEntries.Count > 0 ? result.UndoEntries : null;
             if (clearAfter)
-            {
-                _items.Clear();
-                _paths.Clear();
-            }
+                _onClearInputs?.Invoke();
         }
         finally
         {
@@ -1071,22 +919,8 @@ public partial class BatchRenameWindow : Window
         try
         {
             result = BatchRenameExecutor.Undo(entries);
-            foreach (var entry in result.Reverted)
-            {
-                // 列表中仍存在的对应项同步改回原名；列表已清空则保持为空
-                var targetFull = Path.Combine(entry.Directory, entry.OldName);
-                var item = _items.FirstOrDefault(x =>
-                    string.Equals(x.Directory, entry.Directory, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(x.Name, entry.NewName, StringComparison.OrdinalIgnoreCase));
-                if (item != null)
-                {
-                    _paths.Remove(item.FullPath);
-                    item.Name = entry.OldName;
-                    item.FullPath = targetFull;
-                    item.LastNewName = entry.OldName;
-                    _paths.Add(item.FullPath);
-                }
-            }
+            // 宿主共享输入列表中仍存在的项同步改回原名；列表已清空则保持为空
+            _onReverted?.Invoke(result.Reverted);
             // 撤销后记录作废，按钮禁用
             _undo = null;
         }
@@ -1108,50 +942,6 @@ public partial class BatchRenameWindow : Window
         if (busy)
             ClosePresetPopup();
         UpdateInteraction();
+        ExecutingChanged?.Invoke(busy);
     }
-
-    // ---------- 窗口级拖拽 ----------
-
-    private void OnDragOver(object sender, DragEventArgs e) => HandleDragOver(e);
-
-    private void OnDrop(object sender, DragEventArgs e) => HandleDrop(e);
-
-    private void OnDragLeave(object sender, DragEventArgs e)
-    {
-        // 子控件之间移动也会触发隧道 DragLeave，只有指针离开窗口才收起遮罩
-        var pos = e.GetPosition(this);
-        if (pos.X < 0 || pos.Y < 0 || pos.X > ActualWidth || pos.Y > ActualHeight)
-            HideDropOverlay();
-    }
-
-    // 窗口失去激活（如拖拽未松手时 Alt+Tab 切走）：立即隐藏遮罩；切回后若仍在拖拽，下一次 DragOver 重新显示
-    private void OnDeactivated(object sender, EventArgs e)
-    {
-        HideDropOverlay();
-        ClosePresetPopup();
-    }
-
-    private void HandleDragOver(DragEventArgs e)
-    {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
-        {
-            HideDropOverlay();
-            return;
-        }
-        e.Effects = DragDropEffects.Copy;
-        e.Handled = true;
-        DropOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void HandleDrop(DragEventArgs e)
-    {
-        HideDropOverlay();
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
-        {
-            AddPaths(paths);
-            e.Handled = true;
-        }
-    }
-
-    private void HideDropOverlay() => DropOverlay.Visibility = Visibility.Collapsed;
 }

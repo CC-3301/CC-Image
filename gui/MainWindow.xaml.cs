@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -61,8 +62,10 @@ public partial class MainWindow : Window
     private readonly IEngineAdapter _engine = EngineDllAdapter.Instance;
     // 当前这一批的引擎任务编排；取消请求经它转给引擎
     private EngineRunner _runner;
-    // 批量重命名窗口（非模态，同一时间只开一个，随主窗口关闭）
-    private BatchRenameWindow _batchRenameWindow;
+    // 批量重命名执行中：与开始处理 / 取消 / 输入列表增删改和拖入互斥
+    private bool _renaming;
+    // 输入是否被锁定：超分 / 转换任务运行中或批量重命名执行中
+    private bool InputLocked => _running || _renaming;
     // 拖拽遮罩兜底计时：拖到其它窗口标题栏等非客户区时收不到 DragLeave，定期检查光标是否已离开主窗口
     private readonly DispatcherTimer _dropOverlayGuard = new() { Interval = TimeSpan.FromMilliseconds(80) };
 
@@ -120,6 +123,9 @@ public partial class MainWindow : Window
         // 若只在那里读，退出时写回会拿初值把用户存的档位抹成默认）
         _denoiseMemory.LoadFrom(s);
         RestoreWindowBounds(s);
+        // 右栏批量重命名面板：共享输入列表读写与改名 / 撤销后的路径回写
+        RenamePanel.Attach(GetInputItems, OnRenameApplied, OnUndoApplied, ClearInputsForRename, RemoveInputAt);
+        RenamePanel.ExecutingChanged += OnRenameExecutingChanged;
         Loaded += OnLoaded;
     }
 
@@ -328,80 +334,127 @@ public partial class MainWindow : Window
     private void OnSequenceRenameChanged(object sender, SelectionChangedEventArgs e)
         => _sequenceRename = SettingsStore.SwitchEnabledFromIndex(SequenceRenameBox.SelectedIndex, SettingsStore.DefaultSequenceRename);
 
-    private void OnBrowse(object sender, RoutedEventArgs e)
-    {
-        if (_running)
-            return;
-        var dlg = new OpenFileDialog
-        {
-            Filter = "图片 (jpg/jpeg/png/webp)|*.jpg;*.jpeg;*.png;*.webp|所有文件|*.*"
-        };
-        if (dlg.ShowDialog() == true)
-            ReplaceInputList(new[] { dlg.FileName });
-    }
+    // ---- 输入列表：拖入、输入框回车、开始前的手动输入都替换整个列表；「添加 ▾」追加到列表末尾 ----
 
-    // ---- 输入列表：拖入、输入框回车、浏览、开始前的手动输入都替换整个列表，不追加 ----
-
-    private static readonly string[] ImageExtensions = { ".jpg", ".jpeg", ".png", ".webp" };
-
-    private static bool IsImageFile(string path)
-        => ImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
-
-    // 校验通过的路径统一转为绝对路径；含非法字符等无法解析时返回 null
-    private static string ToFullPath(string path)
-    {
-        try
-        {
-            return Path.GetFullPath(path);
-        }
-        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
-        {
-            return null;
-        }
-    }
-
-    // 替换整个列表；非图片文件在加入时被过滤，被忽略的文件写一行日志
+    // 替换整个列表：任意文件与文件夹都收（不按扩展名过滤），路径归一化规则见 InputListLogic
     private void ReplaceInputList(IEnumerable<string> paths)
     {
-        var items = new List<InputItem>();
-        var ignored = new List<string>();
-        foreach (var raw in paths)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                continue;
-            var trimmed = raw.Trim();
-            var path = ToFullPath(trimmed);
-            if (path != null && Directory.Exists(path))
-                items.Add(new InputItem { Path = path, IsFolder = true });
-            else if (path != null && File.Exists(path) && IsImageFile(path))
-                items.Add(new InputItem { Path = path, IsFolder = false });
-            else
-                ignored.Add(Path.GetFileName(path ?? trimmed));
-        }
-
         InputList.Items.Clear();
-        foreach (var item in items)
-            InputList.Items.Add(item);
+        foreach (var path in InputListLogic.NormalizePaths(paths))
+            InputList.Items.Add(new InputItem { Path = path, IsFolder = Directory.Exists(path) });
         RefreshInputListUi();
-
-        if (ignored.Count > 0)
-            Log($"已忽略 {ignored.Count} 个非图片文件：{string.Join("、", ignored)}");
     }
 
-    // 列表变化后同步：计数、清空按钮可用性、输入框（恰好 1 项时显示该项完整路径，其余为空）
+    // 列表变化后同步：计数、输入框（恰好 1 项时显示该项完整路径，其余为空）、交互状态与右栏预览
     private void RefreshInputListUi()
     {
         InputCountText.Text = $"{InputList.Items.Count} 项";
-        ClearListButton.IsEnabled = !_running && InputList.Items.Count > 0;
         InputBox.Text = InputList.Items.Count == 1 && InputList.Items[0] is InputItem only ? only.Path : "";
+        UpdateInputInteraction();
+        RenamePanel.SyncInputs();
+    }
+
+    // 共享输入列表当前项（右栏预览与重命名按此顺序计算）
+    private IReadOnlyList<InputItem> GetInputItems() => InputList.Items.Cast<InputItem>().ToList();
+
+    // 重命名 / 撤销成功后把共享列表中的路径在原名与新名之间同步
+    private void ApplyRenamePaths(IReadOnlyList<BatchRenameUndoEntry> entries, bool revert)
+    {
+        foreach (var entry in entries)
+        {
+            var oldFull = Path.Combine(entry.Directory, entry.OldName);
+            var newFull = Path.Combine(entry.Directory, entry.NewName);
+            var fromFull = revert ? newFull : oldFull;
+            var toFull = revert ? oldFull : newFull;
+            var item = InputList.Items.Cast<InputItem>().FirstOrDefault(x =>
+                string.Equals(x.Path, fromFull, StringComparison.OrdinalIgnoreCase));
+            if (item != null)
+                item.Path = toFull;
+        }
+        InputList.Items.Refresh();
+        RefreshInputListUi();
+    }
+
+    private void OnRenameApplied(IReadOnlyList<BatchRenameUndoEntry> entries) => ApplyRenamePaths(entries, false);
+
+    private void OnUndoApplied(IReadOnlyList<BatchRenameUndoEntry> entries) => ApplyRenamePaths(entries, true);
+
+    // 「重命名后清空文件列表」：清空共享输入列表与输入框
+    private void ClearInputsForRename()
+    {
+        InputList.Items.Clear();
+        RefreshInputListUi();
+    }
+
+    // 从右栏预览按 Delete 移除共享输入列表对应项
+    private void RemoveInputAt(int index)
+    {
+        if (InputLocked || index < 0 || index >= InputList.Items.Count)
+            return;
+        InputList.Items.RemoveAt(index);
+        RefreshInputListUi();
+    }
+
+    // 批量重命名执行态切换：开始处理 / 取消 / 添加 / 清空 / 输入框 / 删除 / 拖入随之互斥
+    private void OnRenameExecutingChanged(bool executing)
+    {
+        _renaming = executing;
+        UpdateInputInteraction();
+    }
+
+    // 「添加 ▾」弹出菜单，再按所选调用系统文件选择框或系统文件夹选择框
+    private void OnAddMenu(object sender, RoutedEventArgs e)
+    {
+        if (InputLocked || AddButton.ContextMenu == null)
+            return;
+        AddButton.ContextMenu.PlacementTarget = AddButton;
+        AddButton.ContextMenu.Placement = PlacementMode.Bottom;
+        AddButton.ContextMenu.IsOpen = true;
+    }
+
+    private void OnAddFiles(object sender, RoutedEventArgs e)
+    {
+        if (InputLocked)
+            return;
+        var dlg = new OpenFileDialog
+        {
+            Title = "添加文件",
+            Multiselect = true,
+            Filter = "所有文件 (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) == true)
+            AppendInputList(dlg.FileNames);
+    }
+
+    private void OnAddFolder(object sender, RoutedEventArgs e)
+    {
+        if (InputLocked)
+            return;
+        var dlg = new OpenFolderDialog { Title = "添加文件夹" };
+        if (dlg.ShowDialog(this) == true)
+            AppendInputList(new[] { dlg.FolderName });
+    }
+
+    // 追加到列表末尾：已在列表或本批重复的不加入，右栏状态栏反馈实际加入数量
+    private void AppendInputList(IEnumerable<string> paths)
+    {
+        if (InputLocked)
+            return;
+        var existing = InputList.Items.Cast<InputItem>().Select(x => x.Path).ToList();
+        var added = InputListLogic.AppendUnique(existing, paths);
+        foreach (var path in added)
+            InputList.Items.Add(new InputItem { Path = path, IsFolder = Directory.Exists(path) });
+        RefreshInputListUi();
+        RenamePanel.ShowInfo(added.Count > 0 ? $"已添加 {added.Count} 项" : "所选项目已在列表中，未重复添加");
     }
 
     private void OnClearInputList(object sender, RoutedEventArgs e)
     {
-        if (_running)
+        if (InputLocked)
             return;
         InputList.Items.Clear();
         RefreshInputListUi();
+        RenamePanel.ShowInfo("已清空文件列表");
     }
 
     private void DeleteSelectedInput()
@@ -414,7 +467,7 @@ public partial class MainWindow : Window
 
     private void OnDeleteItemClick(object sender, RoutedEventArgs e)
     {
-        if (_running)
+        if (InputLocked)
             return;
         DeleteSelectedInput();
     }
@@ -422,7 +475,7 @@ public partial class MainWindow : Window
     // 焦点在列表时按 Delete 删除选中项
     private void OnInputListKeyDown(object sender, KeyEventArgs e)
     {
-        if (_running || e.Key != Key.Delete)
+        if (InputLocked || e.Key != Key.Delete)
             return;
         DeleteSelectedInput();
         e.Handled = true;
@@ -431,7 +484,7 @@ public partial class MainWindow : Window
     // 右键点在某一项上时先选中它，右键菜单「删除」删的是这一项
     private void OnInputListRightClick(object sender, MouseButtonEventArgs e)
     {
-        if (_running)
+        if (InputLocked)
             return;
         var dep = e.OriginalSource as DependencyObject;
         while (dep != null && dep is not ListBoxItem)
@@ -440,16 +493,16 @@ public partial class MainWindow : Window
             item.IsSelected = true;
     }
 
-    // 处理进行中不弹出右键菜单
+    // 处理或重命名进行中不弹出右键菜单
     private void OnInputListContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        e.Handled = _running;
+        e.Handled = InputLocked;
     }
 
     // 输入框回车：有效路径替换列表；无效路径不改列表
     private void OnInputBoxKeyDown(object sender, KeyEventArgs e)
     {
-        if (_running || e.Key != Key.Enter)
+        if (InputLocked || e.Key != Key.Enter)
             return;
         if (!IsValidInput(InputBox.Text))
             return;
@@ -470,8 +523,15 @@ public partial class MainWindow : Window
             HideDropOverlay();
     }
 
-    // 窗口失去激活（如拖拽未松手时 Alt+Tab 切走）：立即隐藏遮罩；切回后若仍在拖拽，下一次 DragOver 重新显示
-    private void OnDeactivated(object sender, EventArgs e) => HideDropOverlay();
+    // 窗口失去激活（如拖拽未松手时 Alt+Tab 切走）：立即隐藏遮罩并收起右栏预设下拉；切回后若仍在拖拽，下一次 DragOver 重新显示
+    private void OnDeactivated(object sender, EventArgs e)
+    {
+        HideDropOverlay();
+        RenamePanel.OnHostDeactivated();
+    }
+
+    // 点窗口别处收起右栏预设下拉
+    private void OnWindowPreviewMouseDown(object sender, MouseButtonEventArgs e) => RenamePanel.OnHostPreviewMouseDown();
 
     private void HandleDragOver(DragEventArgs e)
     {
@@ -480,7 +540,7 @@ public partial class MainWindow : Window
             HideDropOverlay();
             return;
         }
-        if (_running)
+        if (InputLocked)
         {
             e.Effects = DragDropEffects.None;
             e.Handled = true;
@@ -495,7 +555,7 @@ public partial class MainWindow : Window
     private void HandleDrop(DragEventArgs e)
     {
         HideDropOverlay();
-        if (_running)
+        if (InputLocked)
             return;
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
@@ -544,7 +604,7 @@ public partial class MainWindow : Window
 
     private async void OnStart(object sender, RoutedEventArgs e)
     {
-        if (_running)
+        if (InputLocked)
             return;
 
         // 输入框有内容：有效路径先替换列表再执行；无效路径提示且不执行
@@ -591,6 +651,7 @@ public partial class MainWindow : Window
             runItems.Add(new EngineRunItem
             {
                 Path = item.Path,
+                IsFolder = item.IsFolder,
                 Args = batchArgs[idx],
                 StartLog = convertOnly
                     ? $"开始：{Path.GetFileName(item.Path)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）"
@@ -647,15 +708,23 @@ public partial class MainWindow : Window
             Convert = _convertSettings,
         };
 
-    // 运行态切换：开始与取消互斥；处理中禁止拖入与改列表，输入框与浏览灰置
+    // 运行态切换：超分 / 转换与批量重命名互斥，开始与取消互斥；处理中禁止拖入与改列表
     private void SetRunningState(bool running)
     {
         _running = running;
-        StartButton.IsEnabled = !running;
-        CancelButton.IsEnabled = running;
-        InputBox.IsEnabled = !running;
-        BrowseButton.IsEnabled = !running;
-        ClearListButton.IsEnabled = !running && InputList.Items.Count > 0;
+        UpdateInputInteraction();
+    }
+
+    // 任务运行中或重命名执行中：开始处理 / 取消 / 添加 / 清空 / 输入框互斥；任务运行中右栏全部控件灰置
+    private void UpdateInputInteraction()
+    {
+        var busy = InputLocked;
+        StartButton.IsEnabled = !busy;
+        CancelButton.IsEnabled = _running && !_renaming;
+        InputBox.IsEnabled = !busy;
+        AddButton.IsEnabled = !busy;
+        ClearListButton.IsEnabled = !busy && InputList.Items.Count > 0;
+        RenamePanel.IsEnabled = !_running;
     }
 
     private void ApplyEngineUpdate(EngineLineUpdate update, int itemIndex, int total)
@@ -699,29 +768,6 @@ public partial class MainWindow : Window
         }
     }
 
-    // 「打开」：弹出非模态批量重命名窗口；已打开则激活；不设 Owner，避免关闭时联动主窗口最小化
-    private void OnOpenBatchRename(object sender, RoutedEventArgs e)
-    {
-        if (_batchRenameWindow != null)
-        {
-            _batchRenameWindow.Activate();
-            return;
-        }
-        var dlg = new BatchRenameWindow();
-        dlg.Closed += (_, _) => _batchRenameWindow = null;
-        // 拖拽指向批量重命名窗口时收起主窗口悬停遮罩，避免遮罩残留到该窗口最小化之后
-        dlg.PreviewDragOver += (_, _) => HideDropOverlay();
-        _batchRenameWindow = dlg;
-        // 居中于主窗口；主窗口最大化或最小化时居中于主屏工作区
-        var area = WindowState == WindowState.Normal && IsVisible
-            ? new Rect(Left, Top, ActualWidth, ActualHeight)
-            : SystemParameters.WorkArea;
-        dlg.WindowStartupLocation = WindowStartupLocation.Manual;
-        dlg.Left = area.Left + (area.Width - dlg.Width) / 2;
-        dlg.Top = area.Top + (area.Height - dlg.Height) / 2;
-        dlg.Show();
-    }
-
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
     private void OnCancel(object sender, RoutedEventArgs e)
     {
@@ -739,10 +785,10 @@ public partial class MainWindow : Window
     // ---- 退出时保存设置（含窗口几何）----
     private void OnClosing(object sender, CancelEventArgs e)
     {
-        // 批量重命名窗口不设 Owner，主窗口关闭时手动一并关闭
-        _batchRenameWindow?.Close();
         // 从已存设置出发：引擎缺失等场景读不到模型项时，旧值不丢（逐项覆盖）
         var s = SettingsStore.Load();
+        // 右栏批量重命名的页签、规则、模板与预设
+        s.BatchRename = RenamePanel.ExportSettings();
 
         if (_models.Count > 0 && ModelBox.SelectedIndex >= 0)
         {

@@ -42,23 +42,4 @@ internal static class BatchRenamePath
         }
     }
 
-    // 路径栏输入归一化：去首尾空白与引号、反斜杠统一、D: 补成 D:\；无法解析时返回 null
-    public static string NormalizeInputPath(string input)
-    {
-        var p = input.Trim().Trim('"');
-        if (p.Length == 0)
-            return null;
-        p = p.Replace('/', '\\');
-        if (p.Length == 2 && char.IsLetter(p[0]) && p[1] == ':')
-            p += "\\";
-        return TryFullPath(p);
-    }
-
-    // 上一级目录；已是根目录时返回 null
-    public static string GetParentDirectory(string directory)
-    {
-        var parent = Path.GetDirectoryName(directory);
-        return string.IsNullOrEmpty(parent) ? null : parent;
-    }
-
 }

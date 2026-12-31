@@ -11,10 +11,11 @@ internal interface IEngineRunView
     void SetProgressText(string text);
 }
 
-// 一次运行的一个输入项：输入路径、拼好的引擎参数、每项开头写入日志的一行
+// 一次运行的一个输入项：输入路径、是否文件夹、拼好的引擎参数、每项开头写入日志的一行
 internal sealed class EngineRunItem
 {
     public string Path = "";
+    public bool IsFolder;
     public string[] Args = Array.Empty<string>();
     public string StartLog = "";
 }
@@ -60,6 +61,13 @@ internal sealed class EngineRunner
             var item = items[idx];
             if (total > 1)
                 _view.Log($"—— 第 {k}/{total} 项 ——");
+            // 非图片文件项在超分 / 转换时跳过：不调引擎、不写盘、不计失败，进度仍按 N 项推进并计入该项
+            if (!item.IsFolder && !InputListLogic.IsImageFile(item.Path))
+            {
+                _view.Log($"已跳过：{item.Path}（非图片文件）");
+                _view.BeginItem(k, total);
+                continue;
+            }
             _view.Log(item.StartLog);
 
             // 每项从 0 重新走引擎进度

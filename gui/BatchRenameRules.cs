@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace CcImageGui;
 
-// 批量重命名窗口的规则与持久化：字段、默认值、setting.ini 读写与校验只在此处维护
+// 批量重命名的规则与持久化：字段、默认值、setting.ini 读写与校验只在此处维护
 public sealed class BatchRenameRules
 {
     // 默认取值（仅此处维护）

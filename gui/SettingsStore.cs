@@ -25,7 +25,7 @@ public class SettingsStore
     public bool SequenceRename = DefaultSequenceRename;
     // 格式转换：字段、默认值、setting.ini 读写与校验见 FormatConvertSettings
     public FormatConvertSettings Convert = new();
-    // 批量重命名窗口：字段、默认值、setting.ini 读写与校验见 BatchRenameRules
+    // 批量重命名：字段、默认值、setting.ini 读写与校验见 BatchRenameRules
     public BatchRenameRules BatchRename = new();
     // 降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
     // DenoiseByModel 是档位不齐的模型各自的独立槽（LastDenoise_<modelId>；无键 = 无记录 → 回退默认档）
