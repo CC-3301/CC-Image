@@ -12,7 +12,9 @@
 #include <vector>
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <clocale>
+#include <cwctype>
 #include <exception>
 #include <filesystem>
 
@@ -50,6 +52,9 @@
 static iu_line_cb g_out_cb;
 static iu_line_cb g_err_cb;
 static void* g_user;
+
+// 结构化事件回调（iu_run_events / iu_plan_run 传入）；非空即事件模式：由事件承载的结果行不再走行回调
+static iu_event_cb g_event_cb;
 
 // 取消处理：协作式取消标志。任意线程可置位（iu_request_cancel），iu_run 入口复位
 static std::atomic<bool> g_cancel_requested(false);
@@ -281,6 +286,72 @@ static std::string json_escape(const std::string& s)
     return out;
 }
 
+// ---- 结构化事件（事件模式下由事件承载结果行；kind、字段与错误码见 engine_api.h） ----
+static bool event_mode()
+{
+    return g_event_cb != 0;
+}
+
+static void emit_event_json(const std::string& json)
+{
+    if (!g_event_cb)
+        return;
+    std::string line = json;
+    line += '\n';
+    g_event_cb(line.c_str(), g_user);
+}
+
+static void emit_progress_event(int done, int total)
+{
+    emit_event_json("{\"kind\":\"progress\",\"done\":" + std::to_string(done) +
+                    ",\"total\":" + std::to_string(total) + "}");
+}
+
+// 逐文件结果：kind 为 file_done 或 file_skipped
+static void emit_file_event(const char* kind, const path_t& input, const path_t& output)
+{
+    emit_event_json(std::string("{\"kind\":\"") + kind + "\",\"input\":\"" +
+                    json_escape(iu_to_utf8(input)) + "\",\"output\":\"" +
+                    json_escape(iu_to_utf8(output)) + "\"}");
+}
+
+// 单文件失败：path 为该失败对应的输入或产物路径，message 为命令行会输出的原始错误文本
+static void emit_file_failed_event(const char* code, const path_t& path, const std::string& message)
+{
+    emit_event_json(std::string("{\"kind\":\"file_failed\",\"code\":\"") + code + "\",\"path\":\"" +
+                    json_escape(iu_to_utf8(path)) + "\",\"message\":\"" + json_escape(message) + "\"}");
+}
+
+static void emit_task_done_event()
+{
+    emit_event_json("{\"kind\":\"task_done\"}");
+}
+
+static void emit_error_event(const char* code, int exit_code)
+{
+    emit_event_json(std::string("{\"kind\":\"error\",\"code\":\"") + (code ? code : "") +
+                    "\",\"exit_code\":" + std::to_string(exit_code) + "}");
+}
+
+// 可用降噪档位（升序，0=无 1=低 2=中 3=高）：只列清单声明且引擎校验接受的档位
+static std::vector<int> denoise_levels(const ModelInfo& mi)
+{
+    std::vector<int> levels;
+    for (int lvl = 0; lvl <= 3; ++lvl)
+    {
+        if (mi.denoise.count(lvl))
+            levels.push_back(lvl);
+    }
+    return levels;
+}
+
+// AUTO 资格：无/低/中/高 四档齐备
+static bool denoise_auto_eligible(const ModelInfo& mi)
+{
+    return mi.denoise.count(0) && mi.denoise.count(1) &&
+           mi.denoise.count(2) && mi.denoise.count(3);
+}
+
 // 一个模型一行 JSON（含结尾 '\n'），只输出 GUI 所需字段；键名与 GUI 的 ModelEntry 字段同名
 static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
 {
@@ -320,7 +391,17 @@ static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
         first = false;
         s += "\"" + std::to_string(kv.first) + "\":\"" + json_escape(kv.second) + "\"";
     }
-    s += "}}\n";
+    s += "},\"denoiseLevels\":[";
+    const std::vector<int> levels = denoise_levels(mi);
+    for (size_t i = 0; i < levels.size(); ++i)
+    {
+        if (i)
+            s += ",";
+        s += std::to_string(levels[i]);
+    }
+    s += "],\"denoiseAuto\":";
+    s += denoise_auto_eligible(mi) ? "true" : "false";
+    s += "}\n";
     cb(s.c_str(), user);
 }
 
@@ -1165,8 +1246,11 @@ struct ProductCommitter
         }
 
         report.overwrote_input = path_equal_ci(report.outpath, inpath);
-        // 逐文件成功行输出到 stdout（GUI 解析 " done" 后缀显示 ✔；UTF-8）
-        log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+        // 逐文件完成：事件模式经事件回调，命令行模式输出行协议行（UTF-8）
+        if (event_mode())
+            emit_file_event("file_done", inpath, report.outpath);
+        else
+            log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(report.outpath).c_str());
         return report;
     }
 
@@ -1431,12 +1515,19 @@ struct FilePipeline
     void advance_progress()
     {
         done++;
-        log_out("progress %d/%d\n", done, total);
+        if (event_mode())
+            emit_progress_event(done, total);
+        else
+            log_out("progress %d/%d\n", done, total);
     }
 
-    void fail(bool inference_failure, const char* msg, const path_t& path)
+    // 单文件失败：code 为稳定错误码；msg 为命令行与 stderr 的人读文案
+    void fail(bool inference_failure, const char* code, const char* msg, const path_t& path)
     {
-        log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
+        if (event_mode())
+            emit_file_failed_event(code, path, std::string(msg) + ": " + iu_to_utf8(path));
+        else
+            log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
         if (inference_failure)
             infer_failures++;
         else
@@ -1452,7 +1543,7 @@ struct FilePipeline
         FILE* fp = iu_fopen(*w.inpath, "rb");
         if (!fp)
         {
-            fail(false, "cannot open input", *w.inpath);
+            fail(false, "input_open_failed", "cannot open input", *w.inpath);
             return false;
         }
 
@@ -1465,14 +1556,14 @@ struct FilePipeline
         if (!filedata)
         {
             fclose(fp);
-            fail(false, "cannot read input", *w.inpath);
+            fail(false, "input_read_failed", "cannot read input", *w.inpath);
             return false;
         }
         size_t rd = fread(filedata, 1, length, fp);
         fclose(fp);
         if (rd != (size_t)length)
         {
-            fail(false, "cannot read input", *w.inpath);
+            fail(false, "input_read_failed", "cannot read input", *w.inpath);
             free(filedata);
             return false;
         }
@@ -1489,7 +1580,7 @@ struct FilePipeline
         free(filedata);
         if (!w.decoded.pixels)
         {
-            fail(false, "decode image failed", *w.inpath);
+            fail(false, "decode_failed", "decode image failed", *w.inpath);
             return false;
         }
 
@@ -1550,7 +1641,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels);
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             free(w.decoded.pixels);
@@ -1564,7 +1655,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels);
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             free(w.decoded.pixels);
@@ -1578,7 +1669,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels);
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             free(w.decoded.pixels);
@@ -1602,7 +1693,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels); // OOM 路径同样要释放已解码缓冲
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             for (int k = 0; k < w.decoded.w * w.decoded.h; k++)
@@ -1619,7 +1710,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels); // 助手失败时不接管入参，调用方负责释放
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             w.decoded.pixels = rgb;
@@ -1633,7 +1724,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels); // 同上
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             w.decoded.pixels = rgb;
@@ -1706,12 +1797,12 @@ struct FilePipeline
             const ProductCollision collision = check_product_collision(key, (size_t)i, input_index, written);
             if (collision == ProductCollision::AnotherInput)
             {
-                fail(false, "output path is another input file", w.outpath);
+                fail(false, "output_path_is_input", "output path is another input file", w.outpath);
                 return false;
             }
             if (collision == ProductCollision::AlreadyWritten)
             {
-                fail(false, "output path already written by another input", w.outpath);
+                fail(false, "output_path_already_written", "output path already written by another input", w.outpath);
                 return false;
             }
             written[key] = (size_t)i;
@@ -1734,13 +1825,13 @@ struct FilePipeline
                 if (!resolve_model_files(models_dir, mi, s, w.file_denoise, cur_param, cur_bin, cur_prepad))
                 {
                     log_err("model %s has no denoise level %d\n", mi.id.c_str(), w.file_denoise);
-                    fail(true, "model load failed", *w.inpath);
+                    fail(true, "model_load_failed", "model load failed", *w.inpath);
                     return false;
                 }
                 if (engine->load_files(cur_param, cur_bin) != 0)
                 {
                     log_err("model files: %s\n", iu_to_utf8(cur_param).c_str());
-                    fail(true, "model load failed", *w.inpath);
+                    fail(true, "model_load_failed", "model load failed", *w.inpath);
                     return false;
                 }
                 loaded_scale = s;
@@ -1763,7 +1854,7 @@ struct FilePipeline
             {
                 // 各引擎实现内部仍以 return 0 为主（extract 失败不上报），
                 // 这里补一道出口校验：推理没产出就按失败计，避免静默写出坏图
-                fail(true, "inference failed", *w.inpath);
+                fail(true, "inference_failed", "inference failed", *w.inpath);
                 return false;
             }
             // 检查点：每轮推理结束后、编码写盘前
@@ -1813,7 +1904,7 @@ struct FilePipeline
         }
         if (!resize_rgb(cur, w.outimage, exact_w, exact_h, 3, opt.down_filter))
         {
-            fail(false, "resize failed", *w.inpath);
+            fail(false, "resize_failed", "resize failed", *w.inpath);
             return StageResult::Failed;
         }
         return StageResult::Ok;
@@ -1842,7 +1933,7 @@ struct FilePipeline
         ncnn::Mat inimage(w.decoded.w, w.decoded.h, (void*)w.decoded.pixels, (size_t)3, 3);
         if (!resize_rgb(inimage, w.outimage, exact_w, exact_h, 3, opt.down_filter))
         {
-            fail(false, "resize failed", *w.inpath);
+            fail(false, "resize_failed", "resize failed", *w.inpath);
             free(w.decoded.pixels);
             w.decoded.pixels = 0;
             return StageResult::Failed;
@@ -1889,7 +1980,7 @@ struct FilePipeline
             }
             else if (!resize_rgb(alpha_native, alpha_out, w.outimage.w, w.outimage.h, 1, opt.down_filter))
             {
-                fail(false, "resize failed", *w.inpath);
+                fail(false, "resize_failed", "resize failed", *w.inpath);
                 return StageResult::Failed;
             }
         }
@@ -1899,7 +1990,7 @@ struct FilePipeline
             ncnn::Mat alpha_in(w.decoded.w, w.decoded.h, (void*)w.alpha_src.data(), (size_t)1, 1);
             if (!resize_rgb(alpha_in, alpha_out, w.outimage.w, w.outimage.h, 1, opt.down_filter))
             {
-                fail(false, "resize failed", *w.inpath);
+                fail(false, "resize_failed", "resize failed", *w.inpath);
                 return StageResult::Failed;
             }
         }
@@ -1937,14 +2028,19 @@ struct FilePipeline
         if (report.outcome == ProductCommitter::Outcome::Skipped)
         {
             ++skipped;
-            log_out("%s -> %s skipped (exists)\n",
-                iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+            if (event_mode())
+                emit_file_event("file_skipped", *w.inpath, report.outpath);
+            else
+                log_out("%s -> %s skipped (exists)\n",
+                    iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(report.outpath).c_str());
             advance_progress();
             return StageResult::Ok;
         }
         if (report.outcome != ProductCommitter::Outcome::Ok)
         {
-            fail(false, report.error_msg, w.outpath);
+            const char* code = report.outcome == ProductCommitter::Outcome::EncodeFailed
+                ? "encode_failed" : "output_write_failed";
+            fail(false, code, report.error_msg, w.outpath);
             return StageResult::Failed;
         }
         if (report.delete_input_failed)
@@ -1979,7 +2075,10 @@ struct FilePipeline
                 return EXIT_CANCELLED;
         }
 
-        log_out("done\n");
+        if (event_mode())
+            emit_task_done_event();
+        else
+            log_out("done\n");
 
         // 覆盖不可撤销，按四态口径在输出日志最末尾提示（只在确实原地覆盖时出现）
         if (!overwrote_input.empty())
@@ -2014,8 +2113,9 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
     return pipeline.run();
 }
 
-// 引擎主体：由导出面 iu_run 包裹（异常不得逃出 DLL 边界）
-static int iu_run_impl(int argc, const wchar_t* const* argv)
+// ---- argv → 运行计划：解析、校验、命名段与运行选项（纯函数：不读盘、不探测 GPU、不加载模型权重） ----
+// 解析产物：各开关原值 + 开关是否出现（尺寸模式互斥要看出现与否，不看值）
+struct CliArgs
 {
     path_t inputpath;
     path_t model_id = PATHSTR("waifu2x_upconv_7_art");
@@ -2028,65 +2128,143 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     int target_value = 0;
     bool target_is_width = true;
     path_t format = PATHSTR("jpg");
-    bool format_same = false; // 工单 71：-f same —— 逐文件跟随输入格式
+    bool format_same = false; // -f same：逐文件跟随输入格式
     int quality = 90;
     int tilesize_arg = 0;
     int gpuid_arg = -1000; // -1000 = auto
     int denoise_level = 0;
-    int down_filter = RF_LANCZOS3; // 工单 42：降采样滤镜，默认 Lanczos
+    int down_filter = RF_LANCZOS3; // 降采样滤镜，默认 Lanczos
     SuffixMode suffix = SUFFIX_BOTH; // 四态：段落在输出文件夹名上还是产物文件名上（默认两者）
     bool delete_input = false; // 写成完整 tmp 后、改名成目标前删除
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的编号
-    bool denoise_auto = false; // AUTO：按文件伪影估计自动选档（工单 06）
+    bool denoise_auto = false; // AUTO：按文件伪影估计自动选档
     bool convert_only = false; // 只转换不超分：不加载模型、不改尺寸，只解码后按 -f 目标格式重编码
-    OnExistMode on_exist = ON_EXIST_REPLACE; // 输出已存在时：替换默认 / 跳过 / 重命名（转换模式由 GUI 传入）
+    OnExistMode on_exist = ON_EXIST_REPLACE; // 输出已存在时：替换默认 / 跳过 / 重命名
     int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
     bool png_keep_alpha = true; // 转换模式 PNG 保留透明通道（false = 铺白底）
     bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略 -q）
-    int verbose = 0;
+    bool verbose = false;
+    bool target_mode = false; // 目标尺寸模式（--width/--height 且非转换模式）
+};
 
-    setlocale(LC_ALL, "");
+// 校验错误收集：错误行逐条按原顺序保存（每条对应一次日志回调），code 取首条错误的稳定错误码
+struct ValidationErrors
+{
+    std::vector<std::string> lines; // 已格式化、含结尾换行的错误行
+    std::string code;               // 首条错误的稳定错误码（见 engine_api.h）
 
+    // err_code 为空串表示该行是上一条错误的续行，不设置错误码
+    void add(const char* err_code, const char* fmt, ...)
+    {
+        if (err_code && err_code[0] && code.empty())
+            code = err_code;
+        va_list ap;
+        va_start(ap, fmt);
+        va_list ap2;
+        va_copy(ap2, ap);
+        const int n = vsnprintf(NULL, 0, fmt, ap2);
+        va_end(ap2);
+        if (n > 0)
+        {
+            std::string s((size_t)n, '\0');
+            vsnprintf(&s[0], (size_t)n + 1, fmt, ap);
+            lines.push_back(s);
+        }
+        va_end(ap);
+    }
+};
+
+// 解析与前置校验的结果：错误逐条按原顺序收集（每条对应一次日志回调），由调用方原样输出
+struct CliParse
+{
+    bool has_args = false;   // 解析与前置校验全部通过
+    int exit_code = EXIT_OK; // has_args=false 时的退出码
+    bool usage_only = false; // -h：只打印用法并返回 EXIT_OK
+    bool print_usage = false; // 报错后是否附打印用法
+    ValidationErrors errors;
+    CliArgs args;
+};
+
+// 目标尺寸严格整数解析（--width / --height）：允许首尾空白与可选正负号，只接受十进制数字，
+// 超出 int 范围视为非法；非法返回 0，由后续「目标尺寸必须 > 0」统一报 invalid_target_size
+static int parse_target_size(const wchar_t* s)
+{
+    if (!s)
+        return 0;
+    while (*s && std::iswspace((wint_t)*s))
+        ++s;
+    bool neg = false;
+    if (*s == L'+' || *s == L'-')
+    {
+        neg = (*s == L'-');
+        ++s;
+    }
+    if (*s < L'0' || *s > L'9')
+        return 0;
+    long long v = 0;
+    while (*s >= L'0' && *s <= L'9')
+    {
+        v = v * 10 + (*s - L'0');
+        if (v > (long long)INT_MAX + 1)
+            return 0;
+        ++s;
+    }
+    while (*s && std::iswspace((wint_t)*s))
+        ++s;
+    if (*s != L'\0')
+        return 0;
+    if (neg)
+        v = -v;
+    if (v < INT_MIN || v > INT_MAX)
+        return 0;
+    return (int)v;
+}
+
+static CliParse parse_cli(int argc, const wchar_t* const* argv)
+{
+    CliParse r;
+    CliArgs& args = r.args;
     for (int i = 1; i < argc; i++)
     {
         const wchar_t* a = argv[i];
         if (wcscmp(a, L"-i") == 0 && i + 1 < argc)
         {
-            inputpath = argv[++i];
+            args.inputpath = argv[++i];
         }
         else if (wcscmp(a, L"-m") == 0 && i + 1 < argc)
         {
-            model_id = argv[++i];
+            args.model_id = argv[++i];
         }
         else if (wcscmp(a, L"-s") == 0 && i + 1 < argc)
         {
-            scale_arg = wcstod(argv[++i], NULL);
-            scale_given = true;
+            args.scale_arg = wcstod(argv[++i], NULL);
+            args.scale_given = true;
         }
         else if (wcscmp(a, L"--width") == 0 && i + 1 < argc)
         {
-            target_value = iu_wtoi(argv[++i]);
-            width_given = true;
-            target_is_width = true;
+            args.target_value = parse_target_size(argv[++i]);
+            args.width_given = true;
+            args.target_is_width = true;
         }
         else if (wcscmp(a, L"--height") == 0 && i + 1 < argc)
         {
-            target_value = iu_wtoi(argv[++i]);
-            height_given = true;
-            target_is_width = false;
+            args.target_value = parse_target_size(argv[++i]);
+            args.height_given = true;
+            args.target_is_width = false;
         }
         else if (wcscmp(a, L"--denoise") == 0 && i + 1 < argc)
         {
             std::wstring d = argv[++i];
-            if (d == L"none") denoise_level = 0;
-            else if (d == L"low") denoise_level = 1;
-            else if (d == L"mid") denoise_level = 2;
-            else if (d == L"high") denoise_level = 3;
-            else if (d == L"auto") denoise_auto = true;
+            if (d == L"none") args.denoise_level = 0;
+            else if (d == L"low") args.denoise_level = 1;
+            else if (d == L"mid") args.denoise_level = 2;
+            else if (d == L"high") args.denoise_level = 3;
+            else if (d == L"auto") args.denoise_auto = true;
             else
             {
-                log_err("invalid --denoise level (auto/none/low/mid/high)\n");
-                return EXIT_PARAM;
+                r.errors.add("invalid_denoise", "invalid --denoise level (auto/none/low/mid/high)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--down-filter") == 0 && i + 1 < argc)
@@ -2103,269 +2281,306 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             }
             if (found < 0)
             {
-                log_err("invalid --down-filter (lanczos/catmullrom/bicubic/box)\n");
-                return EXIT_PARAM;
+                r.errors.add("invalid_down_filter", "invalid --down-filter (lanczos/catmullrom/bicubic/box)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
-            down_filter = found;
+            args.down_filter = found;
         }
         else if (wcscmp(a, L"-f") == 0 && i + 1 < argc)
         {
             std::wstring f = argv[++i];
-            if (f == L"same") // 工单 71：逐文件跟随输入格式
+            if (f == L"same") // 逐文件跟随输入格式
             {
                 // 末次生效：`-f bad -f same` 里最后一个参数是 same，就该按 same 跑 ——
                 // format 归位默认值，否则校验会拿前一个非法值报 EXIT_PARAM
-                format_same = true;
-                format = PATHSTR("jpg");
+                args.format_same = true;
+                args.format = PATHSTR("jpg");
             }
             else
             {
                 // 末次生效（与其它标量项一致）：`-f same -f jpg` 不该让后一个被静默忽略
-                format_same = false;
-                format = f;
+                args.format_same = false;
+                args.format = f;
             }
         }
         else if (wcscmp(a, L"-q") == 0 && i + 1 < argc)
         {
-            quality = iu_wtoi(argv[++i]);
+            args.quality = iu_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"-t") == 0 && i + 1 < argc)
         {
-            tilesize_arg = iu_wtoi(argv[++i]);
+            args.tilesize_arg = iu_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"-g") == 0 && i + 1 < argc)
         {
-            gpuid_arg = iu_wtoi(argv[++i]);
+            args.gpuid_arg = iu_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"--models-dir") == 0 && i + 1 < argc)
         {
-            models_dir = argv[++i];
-            models_dir_given = true;
+            args.models_dir = argv[++i];
+            args.models_dir_given = true;
         }
         else if (wcscmp(a, L"--suffix") == 0 && i + 1 < argc)
         {
             std::wstring m = argv[++i];
-            if (m == L"both") suffix = SUFFIX_BOTH;
-            else if (m == L"folder") suffix = SUFFIX_FOLDER;
-            else if (m == L"file") suffix = SUFFIX_FILE;
-            else if (m == L"none") suffix = SUFFIX_NONE;
+            if (m == L"both") args.suffix = SUFFIX_BOTH;
+            else if (m == L"folder") args.suffix = SUFFIX_FOLDER;
+            else if (m == L"file") args.suffix = SUFFIX_FILE;
+            else if (m == L"none") args.suffix = SUFFIX_NONE;
             else
             {
-                log_err("invalid --suffix value (both/folder/file/none)\n");
-                return EXIT_PARAM;
+                r.errors.add("invalid_suffix", "invalid --suffix value (both/folder/file/none)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--no-rename") == 0)
         {
-            suffix = SUFFIX_NONE; // 与 --suffix none 同义；末次生效，与其它标量项一致
+            args.suffix = SUFFIX_NONE; // 与 --suffix none 同义；末次生效，与其它标量项一致
         }
         else if (wcscmp(a, L"--delete-input") == 0)
         {
-            delete_input = true;
+            args.delete_input = true;
         }
         else if (wcscmp(a, L"--sequence") == 0)
         {
-            sequence = true;
+            args.sequence = true;
         }
         else if (wcscmp(a, L"--convert-only") == 0)
         {
-            convert_only = true;
+            args.convert_only = true;
         }
         else if (wcscmp(a, L"--subsampling") == 0 && i + 1 < argc)
         {
             std::wstring s = argv[++i];
-            if (s == L"444") jpg_subsampling = 0;
-            else if (s == L"422") jpg_subsampling = 1;
-            else if (s == L"420") jpg_subsampling = 2;
+            if (s == L"444") args.jpg_subsampling = 0;
+            else if (s == L"422") args.jpg_subsampling = 1;
+            else if (s == L"420") args.jpg_subsampling = 2;
             else
             {
-                log_err("invalid --subsampling value (444/422/420)\n");
-                return EXIT_PARAM;
+                r.errors.add("invalid_subsampling", "invalid --subsampling value (444/422/420)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--png-alpha") == 0 && i + 1 < argc)
         {
             std::wstring m = argv[++i];
-            if (m == L"keep") png_keep_alpha = true;
-            else if (m == L"white") png_keep_alpha = false;
+            if (m == L"keep") args.png_keep_alpha = true;
+            else if (m == L"white") args.png_keep_alpha = false;
             else
             {
-                log_err("invalid --png-alpha value (keep/white)\n");
-                return EXIT_PARAM;
+                r.errors.add("invalid_png_alpha", "invalid --png-alpha value (keep/white)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--webp-lossless") == 0)
         {
-            webp_lossless = true;
+            args.webp_lossless = true;
         }
         else if (wcscmp(a, L"--on-exist") == 0 && i + 1 < argc)
         {
             std::wstring m = argv[++i];
-            if (m == L"replace") on_exist = ON_EXIST_REPLACE;
-            else if (m == L"skip") on_exist = ON_EXIST_SKIP;
-            else if (m == L"rename") on_exist = ON_EXIST_RENAME;
+            if (m == L"replace") args.on_exist = ON_EXIST_REPLACE;
+            else if (m == L"skip") args.on_exist = ON_EXIST_SKIP;
+            else if (m == L"rename") args.on_exist = ON_EXIST_RENAME;
             else
             {
-                log_err("invalid --on-exist value (skip/replace/rename)\n");
-                return EXIT_PARAM;
+                r.errors.add("invalid_on_exist", "invalid --on-exist value (skip/replace/rename)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"-v") == 0)
         {
-            verbose = 1;
+            args.verbose = true;
         }
         else if (wcscmp(a, L"-h") == 0)
         {
-            print_usage();
-            return EXIT_OK;
+            r.usage_only = true;
+            r.exit_code = EXIT_OK;
+            return r;
         }
         else
         {
-            log_err("unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
-            print_usage();
-            return EXIT_PARAM;
+            r.errors.add("unknown_argument", "unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
+            r.print_usage = true;
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
     }
 
-    if (inputpath.empty())
+    if (args.inputpath.empty())
     {
-        log_err("missing -i input path\n");
-        print_usage();
-        return EXIT_PARAM;
+        r.errors.add("missing_input", "missing -i input path\n");
+        r.print_usage = true;
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
     // 尺寸模式三选一（规格：宽/高互斥，且与倍率互斥）
     {
-        int modes = (width_given ? 1 : 0) + (height_given ? 1 : 0) + (scale_given ? 1 : 0);
+        int modes = (args.width_given ? 1 : 0) + (args.height_given ? 1 : 0) + (args.scale_given ? 1 : 0);
         if (modes > 1)
         {
-            log_err("-s, --width and --height are mutually exclusive\n");
-            return EXIT_PARAM;
+            r.errors.add("size_mode_conflict", "-s, --width and --height are mutually exclusive\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
-        if ((width_given || height_given) && target_value <= 0)
+        if ((args.width_given || args.height_given) && args.target_value <= 0)
         {
-            log_err("invalid target size (must be > 0)\n");
-            return EXIT_PARAM;
+            r.errors.add("invalid_target_size", "invalid target size (must be > 0)\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
     }
-    bool target_mode = width_given || height_given;
-    if (convert_only)
-        target_mode = false; // 转换模式不参与尺寸规划
+    args.target_mode = args.width_given || args.height_given;
+    if (args.convert_only)
+        args.target_mode = false; // 转换模式不参与尺寸规划
 
     // ---- 参数校验（全部 -> EXIT_PARAM） ----
-    // 工单 71：`-f same` 已在解析时置 format_same，此时 format 保持默认 jpg（不参与编码）
-    if (wcscmp(format.c_str(), L"jpg") != 0 && wcscmp(format.c_str(), L"png") != 0 && wcscmp(format.c_str(), L"webp") != 0)
+    // `-f same` 已在解析时置 format_same，此时 format 保持默认 jpg（不参与编码）
+    if (wcscmp(args.format.c_str(), L"jpg") != 0 && wcscmp(args.format.c_str(), L"png") != 0 &&
+        wcscmp(args.format.c_str(), L"webp") != 0)
     {
-        log_err("invalid format argument (jpg/png/webp/same)\n");
-        return EXIT_PARAM;
+        r.errors.add("invalid_format", "invalid format argument (jpg/png/webp/same)\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
-    if (convert_only && format_same)
+    if (args.convert_only && args.format_same)
     {
-        log_err("--convert-only requires -f jpg/png/webp\n");
-        return EXIT_PARAM;
-    }
-
-    if (quality < 0 || quality > 100)
-    {
-        log_err("invalid quality argument (0-100)\n");
-        return EXIT_PARAM;
+        r.errors.add("convert_requires_format", "--convert-only requires -f jpg/png/webp\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
-    if (tilesize_arg != 0 && tilesize_arg < 32)
+    if (args.quality < 0 || args.quality > 100)
     {
-        log_err("invalid tilesize argument (>=32 or 0=auto)\n");
-        return EXIT_PARAM;
+        r.errors.add("invalid_quality", "invalid quality argument (0-100)\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
+    if (args.tilesize_arg != 0 && args.tilesize_arg < 32)
+    {
+        r.errors.add("invalid_tilesize", "invalid tilesize argument (>=32 or 0=auto)\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
+    }
+
+    r.has_args = true;
+    r.exit_code = EXIT_OK;
+    return r;
+}
+
+// 运行计划：执行编排只消耗这一份计划
+struct RunPlan
+{
+    path_t inputpath;
+    path_t model_id;
+    path_t models_dir;
+    int model_index = -1; // -1 = 转换模式 / 无模型模式（空占位清单）
+    int denoise_level = 0;
+    int tilesize_arg = 0;
+    int gpuid_arg = -1000;
+    NamingSegments naming;
+    RunOptions opt;
+};
+
+struct PlanOutcome
+{
+    bool ok = false;
+    int exit_code = EXIT_PARAM;
+    ValidationErrors errors;
+    RunPlan plan;
+};
+
+// 模型相关校验 + 命名段 + 运行选项（纯函数：只依赖入参与已解析的模型清单）
+static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& models)
+{
+    PlanOutcome r;
     // 转换模式与无模型模式（-m none）不加载模型：模型清单与参数校验整段跳过
-    const bool no_model = !convert_only && model_id == PATHSTR("none");
+    const bool convert_only = args.convert_only;
+    const bool no_model = !convert_only && args.model_id == PATHSTR("none");
     ModelInfo convert_dummy;
-    std::vector<ModelInfo> models;
-    const ModelInfo* mi = 0;
+    const ModelInfo* mi = &convert_dummy;
     if (!convert_only && !no_model)
     {
-    // ---- 模型清单 ----
-    // 定位顺序：显式 --models-dir > 引擎目录/models > 引擎上级/models > CWD/models
-    if (!load_models(models_dir, models_dir_given, models, models_dir))
-    {
-        log_err("cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
-        return EXIT_PARAM;
-    }
-
-    std::string wid(model_id.begin(), model_id.end());
-    for (const ModelInfo& m : models)
-    {
-        if (m.id == wid)
+        const std::string wid(args.model_id.begin(), args.model_id.end());
+        for (size_t i = 0; i < models.size(); i++)
         {
-            mi = &m;
-            break;
+            if (models[i].id == wid)
+            {
+                r.plan.model_index = (int)i;
+                break;
+            }
         }
-    }
-    if (!mi)
-    {
-        log_err("unknown model id: %s\n", iu_to_utf8(model_id).c_str());
-        return EXIT_PARAM;
-    }
-    }
-    else
-    {
-        mi = &convert_dummy;
+        if (r.plan.model_index < 0)
+        {
+            r.errors.add("unknown_model", "unknown model id: %s\n", iu_to_utf8(args.model_id).c_str());
+            r.exit_code = EXIT_PARAM;
+            return r;
+        }
+        mi = &models[(size_t)r.plan.model_index];
     }
 
-    if (!convert_only && !no_model && denoise_auto)
+    int denoise_level = args.denoise_level;
+    if (!convert_only && !no_model && args.denoise_auto)
     {
-        // 工单 44：AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
+        // AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
         // 只有 无/高）会在运行期落到不存在的档位，故 AUTO 要求 无/低/中/高 四档齐备
-        const bool full_ladder = mi->denoise.count(0) && mi->denoise.count(1) &&
-                                 mi->denoise.count(2) && mi->denoise.count(3);
-        if (!full_ladder)
+        if (!denoise_auto_eligible(*mi))
         {
-            log_err("model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n", mi->id.c_str());
-            return EXIT_PARAM;
+            r.errors.add("denoise_auto_requires_full_ladder",
+                         "model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n",
+                         mi->id.c_str());
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
         denoise_level = 0; // 具体档位按文件估计（见 run_files）
     }
     if (!convert_only && !no_model && mi->denoise.find(denoise_level) == mi->denoise.end())
     {
-        log_err("model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
-        return EXIT_PARAM;
+        r.errors.add("denoise_unsupported", "model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
-    if (no_model && (denoise_auto || denoise_level != 0))
+    if (no_model && (args.denoise_auto || denoise_level != 0))
     {
-        log_err("no-model mode only supports --denoise none\n");
-        return EXIT_PARAM;
+        r.errors.add("no_model_requires_denoise_none", "no-model mode only supports --denoise none\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
     // ---- 命名段 ----
     std::wstring wdisplay = no_model ? L"Resize" : std::wstring(mi->display.begin(), mi->display.end());
     wchar_t scale_seg[24];
-    if (target_mode)
+    if (args.target_mode)
     {
-        swprintf(scale_seg, 24, L"%dx", target_value);
+        swprintf(scale_seg, 24, L"%dx", args.target_value);
     }
     else
     {
-        swprintf(scale_seg, 24, L"%.1fx", scale_arg);
+        swprintf(scale_seg, 24, L"%.1fx", args.scale_arg);
     }
-    // 降噪段一律写解析档位（含 n0，工单 39）：无降噪（手动"无"或 AUTO 解析为 0）写 -n0，
+    // 降噪段一律写解析档位（含 n0）：无降噪（手动"无"或 AUTO 解析为 0）写 -n0，
     // 低/中/高写 -n1/2/3；直通缩放不跑模型，永不写该段
     std::wstring denoise_seg = L"-n" + std::to_wstring(denoise_level);
 
-    const NamingSegments naming = [&] {
-        NamingSegments n;
-        n.display = wdisplay;
-        n.denoise_seg = denoise_seg;
-        n.scale_seg = scale_seg;
-        return n;
-    }();
+    NamingSegments naming;
+    naming.display = wdisplay;
+    naming.denoise_seg = denoise_seg;
+    naming.scale_seg = scale_seg;
 
     // 倍率模式：倍数合法性（清单原生倍率；无模型模式任意正倍率）
-    if (!convert_only && !no_model && !target_mode)
+    if (!convert_only && !no_model && !args.target_mode)
     {
         bool ok = false;
         for (int s : mi->scales)
         {
-            if ((double)s == scale_arg)
+            if ((double)s == args.scale_arg)
             {
                 ok = true;
                 break;
@@ -2373,45 +2588,273 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         }
         if (!ok)
         {
-            log_err("unsupported scale %g for model %s (native:", scale_arg, mi->id.c_str());
+            r.errors.add("unsupported_scale", "unsupported scale %g for model %s (native:",
+                         args.scale_arg, mi->id.c_str());
             for (int s : mi->scales)
-                log_err(" %dx", s);
-            log_err(")\n");
-            return EXIT_PARAM;
+                r.errors.add("", " %dx", s);
+            r.errors.add("", ")\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
     }
-    if (no_model && !target_mode && !(scale_arg > 0))
+    if (no_model && !args.target_mode && !(args.scale_arg > 0))
     {
-        log_err("invalid scale for -m none: %g\n", scale_arg);
-        return EXIT_PARAM;
+        r.errors.add("invalid_scale_no_model", "invalid scale for -m none: %g\n", args.scale_arg);
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
-    const int run_scale = no_model ? 1 : (target_mode ? mi->scales.back() : (int)scale_arg);
+    const int run_scale = no_model ? 1 : (args.target_mode ? mi->scales.back() : (int)args.scale_arg);
 
-    // 运行期标量参数（工单 61）：构造一律具名赋值（工单 65），不依赖字段顺序
-    RunOptions opt = [&] {
-        RunOptions o;
-        o.format = format;
-        o.format_same = format_same;
-        o.quality = quality;
-        o.run_scale = run_scale;
-        o.target_mode = target_mode;
-        o.target_value = target_value;
-        o.target_is_width = target_is_width;
-        o.down_filter = down_filter;
-        o.denoise_auto = denoise_auto && !convert_only;
-        o.verbose = verbose != 0;
-        o.suffix = suffix;
-        o.delete_input = delete_input;
-        o.sequence = sequence;
-        o.convert_only = convert_only;
-        o.on_exist = on_exist;
-        o.no_model = no_model;
-        o.scale_arg = scale_arg;
-        o.jpg_subsampling = jpg_subsampling;
-        o.png_keep_alpha = png_keep_alpha;
-        o.webp_lossless = webp_lossless;
-        return o;
-    }();
+    // 运行期标量参数：构造一律具名赋值，不依赖字段顺序
+    RunOptions o;
+    o.format = args.format;
+    o.format_same = args.format_same;
+    o.quality = args.quality;
+    o.run_scale = run_scale;
+    o.target_mode = args.target_mode;
+    o.target_value = args.target_value;
+    o.target_is_width = args.target_is_width;
+    o.down_filter = args.down_filter;
+    o.denoise_auto = args.denoise_auto && !convert_only;
+    o.verbose = args.verbose;
+    o.suffix = args.suffix;
+    o.delete_input = args.delete_input;
+    o.sequence = args.sequence;
+    o.convert_only = convert_only;
+    o.on_exist = args.on_exist;
+    o.no_model = no_model;
+    o.scale_arg = args.scale_arg;
+    o.jpg_subsampling = args.jpg_subsampling;
+    o.png_keep_alpha = args.png_keep_alpha;
+    o.webp_lossless = args.webp_lossless;
+
+    r.plan.inputpath = args.inputpath;
+    r.plan.model_id = args.model_id;
+    r.plan.models_dir = args.models_dir;
+    r.plan.denoise_level = denoise_level;
+    r.plan.tilesize_arg = args.tilesize_arg;
+    r.plan.gpuid_arg = args.gpuid_arg;
+    r.plan.naming = naming;
+    r.plan.opt = o;
+    r.ok = true;
+    r.exit_code = EXIT_OK;
+    return r;
+}
+
+// 参数阶段全流程（唯一触碰文件系统的一步：需要模型时读取模型清单 manifest.conf；
+// 不写盘、不加载模型权重、不探测 GPU）
+struct PlanPrep
+{
+    bool has_plan = false;
+    bool usage_only = false;
+    bool print_usage = false;
+    int exit_code = EXIT_OK;
+    ValidationErrors errors;
+    RunPlan plan;
+    std::vector<ModelInfo> models;
+    ModelInfo dummy;
+
+    const ModelInfo& model() const
+    {
+        return plan.model_index >= 0 ? models[(size_t)plan.model_index] : dummy;
+    }
+};
+
+static PlanPrep prepare_plan(int argc, const wchar_t* const* argv)
+{
+    setlocale(LC_ALL, ""); // 与既有命令行一致：按环境 locale 解析数字
+
+    PlanPrep r;
+    const CliParse parsed = parse_cli(argc, argv);
+    if (parsed.usage_only)
+    {
+        r.usage_only = true;
+        r.exit_code = EXIT_OK;
+        return r;
+    }
+    if (!parsed.has_args)
+    {
+        r.exit_code = parsed.exit_code;
+        r.print_usage = parsed.print_usage;
+        r.errors = parsed.errors;
+        return r;
+    }
+    const CliArgs& args = parsed.args;
+    const bool no_model = !args.convert_only && args.model_id == PATHSTR("none");
+    PlanOutcome outcome;
+    if (!args.convert_only && !no_model)
+    {
+        // ---- 模型清单 ----
+        // 定位顺序：显式 --models-dir > 引擎目录/models > 引擎上级/models > CWD/models
+        path_t resolved = args.models_dir;
+        if (!load_models(args.models_dir, args.models_dir_given, r.models, resolved))
+        {
+            r.errors.add("models_manifest_unreadable",
+                         "cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
+        }
+        CliArgs resolved_args = args;
+        resolved_args.models_dir = resolved;
+        outcome = plan_run(resolved_args, r.models);
+    }
+    else
+    {
+        outcome = plan_run(args, r.models);
+    }
+    if (!outcome.ok)
+    {
+        r.exit_code = outcome.exit_code;
+        r.errors = outcome.errors;
+        return r;
+    }
+    r.plan = outcome.plan;
+    r.has_plan = true;
+    return r;
+}
+
+static void emit_plan_errors(const PlanPrep& prep)
+{
+    for (const std::string& line : prep.errors.lines)
+        log_err("%s", line.c_str());
+}
+
+static const char* suffix_name(SuffixMode m)
+{
+    switch (m)
+    {
+    case SUFFIX_BOTH: return "both";
+    case SUFFIX_FOLDER: return "folder";
+    case SUFFIX_FILE: return "file";
+    case SUFFIX_NONE: return "none";
+    }
+    return "none";
+}
+
+static const char* on_exist_name(OnExistMode m)
+{
+    switch (m)
+    {
+    case ON_EXIST_REPLACE: return "replace";
+    case ON_EXIST_SKIP: return "skip";
+    case ON_EXIST_RENAME: return "rename";
+    }
+    return "replace";
+}
+
+// 计划一行 JSON（含结尾换行）：键名与 RunOptions / CliArgs / NamingSegments 字段同名
+static void emit_plan_json(const PlanPrep& prep)
+{
+    const RunPlan& p = prep.plan;
+    const RunOptions& o = p.opt;
+    const ModelInfo& mi = prep.model();
+    char scale_buf[32];
+    snprintf(scale_buf, sizeof(scale_buf), "%g", o.scale_arg);
+    std::string s = "{\"input\":\"";
+    s += json_escape(iu_to_utf8(p.inputpath));
+    s += "\",\"models_dir\":\"";
+    s += json_escape(iu_to_utf8(p.models_dir));
+    s += "\",\"model_id\":\"";
+    s += json_escape(iu_to_utf8(p.model_id));
+    s += "\",\"model\":\"";
+    s += json_escape(mi.id);
+    s += "\",\"format\":\"";
+    s += json_escape(iu_to_utf8(o.format));
+    s += "\",\"format_same\":";
+    s += o.format_same ? "true" : "false";
+    s += ",\"quality\":";
+    s += std::to_string(o.quality);
+    s += ",\"run_scale\":";
+    s += std::to_string(o.run_scale);
+    s += ",\"scale_arg\":";
+    s += scale_buf;
+    s += ",\"target_mode\":";
+    s += o.target_mode ? "true" : "false";
+    s += ",\"target_value\":";
+    s += std::to_string(o.target_value);
+    s += ",\"target_is_width\":";
+    s += o.target_is_width ? "true" : "false";
+    s += ",\"down_filter\":\"";
+    s += json_escape(iu_to_utf8(kDownFilterNames[o.down_filter]));
+    s += "\",\"tilesize_arg\":";
+    s += std::to_string(p.tilesize_arg);
+    s += ",\"gpuid_arg\":";
+    s += std::to_string(p.gpuid_arg);
+    s += ",\"denoise_level\":";
+    s += std::to_string(p.denoise_level);
+    s += ",\"denoise_auto\":";
+    s += o.denoise_auto ? "true" : "false";
+    s += ",\"verbose\":";
+    s += o.verbose ? "true" : "false";
+    s += ",\"suffix\":\"";
+    s += suffix_name(o.suffix);
+    s += "\",\"delete_input\":";
+    s += o.delete_input ? "true" : "false";
+    s += ",\"sequence\":";
+    s += o.sequence ? "true" : "false";
+    s += ",\"convert_only\":";
+    s += o.convert_only ? "true" : "false";
+    s += ",\"on_exist\":\"";
+    s += on_exist_name(o.on_exist);
+    s += "\",\"no_model\":";
+    s += o.no_model ? "true" : "false";
+    s += ",\"jpg_subsampling\":";
+    s += std::to_string(o.jpg_subsampling);
+    s += ",\"png_keep_alpha\":";
+    s += o.png_keep_alpha ? "true" : "false";
+    s += ",\"webp_lossless\":";
+    s += o.webp_lossless ? "true" : "false";
+    s += ",\"display\":\"";
+    s += json_escape(iu_to_utf8(p.naming.display));
+    s += "\",\"denoise_seg\":\"";
+    s += json_escape(iu_to_utf8(p.naming.denoise_seg));
+    s += "\",\"scale_seg\":\"";
+    s += json_escape(iu_to_utf8(p.naming.scale_seg));
+    s += "\"}\n";
+    log_out("%s", s.c_str());
+}
+
+// 引擎主体：由导出面 iu_run 包裹（异常不得逃出 DLL 边界）
+static int iu_run_impl(int argc, const wchar_t* const* argv)
+{
+    PlanPrep prep = prepare_plan(argc, argv);
+    if (prep.usage_only)
+    {
+        print_usage();
+        return EXIT_OK;
+    }
+    if (!prep.has_plan)
+    {
+        emit_error_event(prep.errors.code.c_str(), prep.exit_code);
+        emit_plan_errors(prep);
+        if (prep.print_usage)
+            print_usage();
+        return prep.exit_code;
+    }
+
+    // ---- 执行编排：以下只消耗计划，不再解析或校验参数 ----
+    const RunPlan& plan = prep.plan;
+    const ModelInfo* mi = &prep.model();
+    const path_t& inputpath = plan.inputpath;
+    const path_t& models_dir = plan.models_dir;
+    const int denoise_level = plan.denoise_level;
+    const int tilesize_arg = plan.tilesize_arg;
+    const int gpuid_arg = plan.gpuid_arg;
+    const NamingSegments& naming = plan.naming;
+    RunOptions opt = plan.opt;
+    const path_t& format = opt.format;
+    const bool format_same = opt.format_same;
+    const SuffixMode suffix = opt.suffix;
+    const bool sequence = opt.sequence;
+    const bool delete_input = opt.delete_input;
+    const OnExistMode on_exist = opt.on_exist;
+    const bool convert_only = opt.convert_only;
+    const bool target_mode = opt.target_mode;
+    const bool denoise_auto = opt.denoise_auto;
+    const bool verbose = opt.verbose;
+    const int down_filter = opt.down_filter;
+    const std::wstring& wdisplay = naming.display;
+    const std::wstring& scale_seg = naming.scale_seg;
 
     // ---- 收集输入文件与输出路径 ----
     bool input_is_dir = path_is_directory(inputpath);
@@ -2464,6 +2907,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         if (found.empty())
         {
             log_err("no matching image files (jpg/jpeg/png/webp) in: %s\n", iu_to_utf8(inputpath).c_str());
+            emit_error_event("no_input_images", EXIT_PARAM);
             return EXIT_PARAM;
         }
 
@@ -2471,7 +2915,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         // 不一致 → 目录名写 nX、每个文件各自补 -nN（工单 39）
         // 关：目录名与产物名都不带任何段，逐文件档位只决定加载哪份权重、不进产物名，因此这一段不参与、
         // denoise_per_file 保持 false；开（文件）也要它，跑前撞车检查要用全批一致的档位段
-        std::wstring dir_denoise_seg = denoise_seg;
+        std::wstring dir_denoise_seg = naming.denoise_seg;
         probed_levels.assign(found.size(), -1);
         // 工单 71：AUTO 探测的格式参数用**本文件**的编码器（`-f same` 时跟随输入），
         // 与 run_files 的 alpha 口径一致（探测只影响 alpha 是否拍平，估计器只看 RGB）
@@ -2557,6 +3001,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                             iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[other]).c_str());
                     log_err("(with --suffix none/file the output keeps the original name, so same-name files of\n"
                             " different extensions in one directory collide; use --suffix both/folder or split them)\n");
+                    emit_error_event("output_would_overwrite_input", EXIT_PARAM);
                     return EXIT_PARAM;
                 }
                 if (collision == ProductCollision::AlreadyWritten)
@@ -2567,6 +3012,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                             iu_to_utf8(plan.outpath).c_str());
                     log_err("(two inputs with the same name but different extensions write to one output;\n"
                             " use \"-f same\" to keep each input's own format, or split them)\n");
+                    emit_error_event("outputs_collide", EXIT_PARAM);
                     return EXIT_PARAM;
                 }
                 by_product[key] = i;
@@ -2579,6 +3025,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             if (ec)
             {
                 log_err("cannot create output directory: %s (%s)\n", iu_to_utf8(iu_fs_path_w(out_dir_path)).c_str(), ec.message().c_str());
+                emit_error_event("output_dir_create_failed", EXIT_IO);
                 return EXIT_IO;
             }
             for (auto& pair : found)
@@ -2590,11 +3037,13 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         if (!ext_is_image(get_file_extension(inputpath)))
         {
             log_err("unsupported input file type: %s (jpg/jpeg/png/webp)\n", iu_to_utf8(inputpath).c_str());
+            emit_error_event("input_type_unsupported", EXIT_PARAM);
             return EXIT_PARAM;
         }
         if (!filepath_is_readable(inputpath))
         {
             log_err("input file not readable: %s\n", iu_to_utf8(inputpath).c_str());
+            emit_error_event("input_not_readable", EXIT_IO);
             return EXIT_IO;
         }
         input_files.push_back(inputpath);
@@ -2621,6 +3070,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     if (gpuid != -1 && (gpuid < 0 || gpuid >= gpu_count))
     {
         log_err("invalid gpu device (available: %d)\n", gpu_count);
+        emit_error_event("invalid_gpu_device", EXIT_PARAM);
         ncnn::destroy_gpu_instance();
         return EXIT_PARAM;
     }
@@ -2723,14 +3173,17 @@ IU_API void iu_request_cancel(void)
     g_cancel_requested.store(true, std::memory_order_relaxed);
 }
 
-IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+// 任务执行面公共实现：事件回调为空即命令行行协议模式；非空即事件模式
+static int run_with_callbacks(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
+                              iu_event_cb event_cb, void* user)
 {
     g_cancel_requested.store(false, std::memory_order_relaxed);
     g_out_cb = out_cb;
     g_err_cb = err_cb;
     g_user = user;
+    g_event_cb = event_cb;
     // 模型实现（waifu2x / realcugan / realesrgan）的输出也走宿主回调，不再直写 stderr；
-    // 每次 iu_run 都重设，避免悬空回调
+    // 每次调用都重设，避免悬空回调
     iu_set_log_sink(g_err_cb, g_user);
 
     // 异常不得逃出导出面：std::filesystem 在权限拒绝 / 内存不足时会抛异常，
@@ -2742,17 +3195,66 @@ IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_li
     catch (const std::filesystem::filesystem_error& e)
     {
         log_err("filesystem error: %s\n", e.what());
+        emit_error_event("filesystem_error", EXIT_IO);
         return EXIT_IO;
     }
     catch (const std::exception& e)
     {
         log_err("internal error: %s\n", e.what());
+        emit_error_event("internal_error", EXIT_INFER);
         return EXIT_INFER;
     }
     catch (...)
     {
         log_err("internal error: unknown exception\n");
+        emit_error_event("internal_error", EXIT_INFER);
         return EXIT_INFER;
+    }
+}
+
+IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+{
+    return run_with_callbacks(argc, argv, out_cb, err_cb, 0, user);
+}
+
+IU_API int iu_run_events(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
+                         iu_event_cb event_cb, void* user)
+{
+    return run_with_callbacks(argc, argv, out_cb, err_cb, event_cb, user);
+}
+
+// 只读计划查询面：与 iu_run 共用同一份解析、校验与计划（见 prepare_plan），
+// 不进入执行编排；异常不得逃出 DLL 边界。
+IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
+                       iu_event_cb event_cb, void* user)
+{
+    g_out_cb = out_cb;
+    g_err_cb = err_cb;
+    g_user = user;
+    g_event_cb = event_cb;
+    try
+    {
+        const PlanPrep prep = prepare_plan(argc, argv);
+        if (prep.usage_only)
+        {
+            print_usage();
+            return EXIT_OK;
+        }
+        if (!prep.has_plan)
+        {
+            emit_error_event(prep.errors.code.c_str(), prep.exit_code);
+            emit_plan_errors(prep);
+            if (prep.print_usage)
+                print_usage();
+            return prep.exit_code;
+        }
+        emit_plan_json(prep);
+        return EXIT_OK;
+    }
+    catch (...)
+    {
+        emit_error_event("internal_error", EXIT_PARAM);
+        return EXIT_PARAM;
     }
 }
 

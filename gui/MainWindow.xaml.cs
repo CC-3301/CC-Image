@@ -12,51 +12,6 @@ using Microsoft.Win32;
 
 namespace ImageUpscaleGui;
 
-public class ModelEntry
-{
-    public string Id = "";
-    public string Display = "";
-    public string Group = "";
-    public string Arch = "";
-    public string Dir = "";
-    public List<int> Scales = new();
-    public Dictionary<int, int> Prepad = new();
-    public string InBlob = "";
-    public string OutBlob = "";
-    public string TileAuto = "";
-    public Dictionary<int, string> Denoise = new();
-
-    // 工单 23：支持降噪 = 存在 none 以外的档位（低/中/高任一）
-    public bool SupportsDenoise => DenoiseLevels.Any(l => l > 0);
-
-    // 工单 49：四档齐备（无/低/中/高）= AUTO 的前提（引擎侧同样拒绝不连续档位，工单 44），
-    // 也是降噪记忆分槽的判据：齐备档位的模型共用全局槽，不齐的各自独立槽。
-    // 四档含「无」：清单只声明 低/中/高 的导入模型给「自动」会被引擎拒（退出码 1）
-    public bool DenoiseComplete => SettingsStore.AllDenoiseLevels.Where(l => l >= 0).All(Denoise.ContainsKey);
-
-    // 工单 49：「本模型有哪些降噪档位」的**单一定义来源**（升序，自动 = -1 在首位）——
-    // 界面项构造、记忆值可用性校验、默认档三处都经它，规则只写在这里
-    public IEnumerable<int> DenoiseLevels => SettingsStore.AllDenoiseLevels.Where(IsDenoiseLevelAvailable);
-
-    // 自动档要求四档齐备（与引擎侧同款）；「无」恒可用（不支持降噪的模型唯一项，工单 23）；
-    // 低/中/高 按清单登记
-    public bool IsDenoiseLevelAvailable(int level) => level switch
-    {
-        -1 => DenoiseComplete,
-        0 => true,
-        _ => Denoise.ContainsKey(level)
-    };
-
-    // 工单 49：无记忆/记忆不可用时的默认档（结果必在 DenoiseLevels 内）——
-    // 不支持降噪 → 「无」；四档齐备 → 「自动」；不齐 → 最高可用档（realcugan-pro = 无/高 → 「高」）
-    public int DefaultDenoiseLevel => !SupportsDenoise ? 0
-        : DenoiseComplete ? -1 : DenoiseLevels.Where(l => l >= 0).Max();
-
-    // 工单 49：降噪记忆分槽规则的**单一来源** —— 档位不齐但支持降噪的模型用自己的独立槽
-    // （齐备的共用全局槽，不支持的没有槽、固定「无」）
-    public bool HasOwnDenoiseSlot => SupportsDenoise && !DenoiseComplete;
-}
-
 // 输入列表的一项：一个文件或一个文件夹（文件夹不展开，内部由引擎递归处理）
 public class InputItem
 {
@@ -97,13 +52,14 @@ public partial class MainWindow : Window
     // 序列化重命名开关的用户选择（true = 开）。setting.ini 键 LastSeqRename，缺键/非法值回退「关」。
     // 语义：产物名主干换成按现有文件名自然序发的 001/002/…，源文件名不变
     private bool _sequenceRename = SettingsStore.DefaultSequenceRename;
-    // 格式转换：勾选状态与设置窗口各项（构造函数读定，退出时无条件写回）
-    private bool _convertOnly;
+    // 格式转换：勾选状态与设置窗口各项共用一个设置对象（构造函数读定，退出时整块写回）
     private FormatConvertSettings _convertSettings = new();
     // 任务运行中：禁止改输入列表与拖入，开始与取消互斥
     private bool _running;
-    // 本批已请求取消：覆盖取消请求落在项切换间隙、当前项仍以退出码 0 结束的情况
-    private bool _cancelRequested;
+    // 引擎调用适配器：窗口只经它调引擎，测试可注入假适配器
+    private readonly IEngineAdapter _engine = EngineDllAdapter.Instance;
+    // 当前这一批的引擎任务编排；取消请求经它转给引擎
+    private EngineRunner _runner;
     // 批量重命名窗口（非模态，同一时间只开一个，随主窗口关闭）
     private BatchRenameWindow _batchRenameWindow;
 
@@ -153,22 +109,8 @@ public partial class MainWindow : Window
         // 只在那里赋值会让「关窗写回」拿 -1（未选中）或初值把用户存的 png/webp/same 抹成 jpg
         FormatBox.SelectedIndex = SettingsStore.OutputFormatIndexFrom(s.OutputExt);
         // 格式转换设置与勾选状态同理在构造函数读定（OnClosing 无条件写回）
-        _convertOnly = s.ConvertOnly;
-        _convertSettings = new FormatConvertSettings
-        {
-            TargetFormat = s.ConvertTargetFormat,
-            ClearInput = s.ConvertClearInput,
-            JpgQuality = s.ConvertJpgQuality,
-            JpgSubsampling = s.ConvertJpgSubsampling,
-            PngKeepAlpha = s.ConvertPngKeepAlpha,
-            WebpQuality = s.ConvertWebpQuality,
-            WebpLossless = s.ConvertWebpLossless,
-            AddSuffix = s.ConvertAddSuffix,
-            OnExist = s.ConvertOnExist,
-            DeleteInput = s.ConvertDeleteInput,
-            SequenceRename = s.ConvertSequenceRename,
-        };
-        ConvertOnlyCheck.IsChecked = _convertOnly;
+        _convertSettings = s.Convert;
+        ConvertOnlyCheck.IsChecked = _convertSettings.ConvertOnly;
         ApplyConvertOnlyState();
         // 降噪记忆初值：与后缀开关同理（RestoreSettings 在 models 缺失时早退，
         // 若只在那里读，退出时写回会拿初值把用户存的档位抹成默认）
@@ -187,7 +129,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _models = EngineClient.ListModels(_modelsDir);
+        _models = _engine.ListModels(_modelsDir);
         if (_models.Count == 0)
         {
             Log("错误：models/manifest.conf 解析失败或为空");
@@ -199,7 +141,7 @@ public partial class MainWindow : Window
         _models.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
         // 无模型（仅插值缩放）：GUI 固定项，不来自 manifest；置顶显示
         var modelCount = _models.Count;
-        _models.Insert(0, new ModelEntry { Id = "none", Display = "无（仅插值缩放）", Scales = new List<int> { 2, 3, 4 } });
+        _models.Insert(0, new ModelEntry { Id = "none", Display = "无（仅插值缩放）", Scales = new List<int> { 2, 3, 4 }, DenoiseLevels = new List<int> { 0 } });
         foreach (var m in _models)
             ModelBox.Items.Add(m.Display);
 
@@ -320,7 +262,7 @@ public partial class MainWindow : Window
         _suppressDenoiseWrite = true;
         DenoiseBox.Items.Clear();
         _denoiseLevels.Clear();
-        foreach (var lvl in m.DenoiseLevels)
+        foreach (var lvl in m.DenoiseOptions)
         {
             DenoiseBox.Items.Add(SettingsStore.DenoiseLabelOfLevel(lvl));
             _denoiseLevels.Add(lvl);
@@ -583,15 +525,18 @@ public partial class MainWindow : Window
             return;
         }
 
-        var convertOnly = _convertOnly;
+        var convertOnly = _convertSettings.ConvertOnly;
         var m = convertOnly ? null : _models[ModelBox.SelectedIndex];
 
-        // 参数只依赖界面设置，先为每项构建；任一项构建失败都不开始
+        // 参数只依赖界面设置，先为每项构建并经引擎预检；任一项参数不合法都不开始
         var batchArgs = new List<string[]>();
         foreach (var item in items)
         {
             var args = new List<string>();
-            if (!TryBuildArgs(item.Path, convertOnly, m, args, out var argError))
+            var req = BuildArgsRequest(item.Path, convertOnly, m);
+            EngineArgs.Build(req, args);
+            var argError = EngineArgs.PrecheckMessage(req, _engine.CheckArgs(args.ToArray()));
+            if (argError != null)
             {
                 MessageBox.Show(argError, "提示");
                 return;
@@ -599,72 +544,35 @@ public partial class MainWindow : Window
             batchArgs.Add(args.ToArray());
         }
 
+        var runItems = new List<EngineRunItem>();
+        for (var idx = 0; idx < items.Count; idx++)
+        {
+            var item = items[idx];
+            runItems.Add(new EngineRunItem
+            {
+                Path = item.Path,
+                Args = batchArgs[idx],
+                StartLog = convertOnly
+                    ? $"开始：{Path.GetFileName(item.Path)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）"
+                    : $"开始：{Path.GetFileName(item.Path)}（{m.Display}）",
+            });
+        }
+
         SetRunningState(true);
-        _cancelRequested = false;
         LogBox.Clear();
         Progress.Value = 0;
         ProgressText.Text = "";
 
-        var total = items.Count;
-        var allSucceeded = true;
-        for (var idx = 0; idx < total; idx++)
-        {
-            var k = idx + 1;
-            var item = items[idx];
-            if (total > 1)
-                Log($"—— 第 {k}/{total} 项 ——");
-            if (convertOnly)
-                Log($"开始：{Path.GetFileName(item.Path)}（格式转换 → {ConvertFormatLabel(_convertSettings.TargetFormat)}）");
-            else
-                Log($"开始：{Path.GetFileName(item.Path)}（{m.Display}）");
+        var runner = new EngineRunner(_engine, new EngineRunView(this));
+        _runner = runner;
+        var result = await runner.RunAsync(runItems);
+        _runner = null;
 
-            // 每项从 0 重新走引擎进度
-            CancelButton.IsEnabled = true;
-            Progress.Value = 0;
-            ProgressText.Text = total > 1 ? $"第 {k}/{total} 项" : "";
-            var output = new EngineOutputAdapter();
-            output.Begin();
-            var index = k;
-            var exitCode = await Task.Run(() => EngineClient.Run(
-                batchArgs[idx],
-                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStdoutLine(line), index, total)),
-                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStderrLine(line), index, total))));
-            output.End();
-
-            Log($"引擎退出码 {exitCode} —— {EngineExit.Summary(exitCode)}");
-
-            if (exitCode == 0)
-            {
-                // 取消请求落在项切换间隙：当前项已成功返回，同样停止整批、跳过剩余项
-                if (!_cancelRequested)
-                    continue;
-                exitCode = EngineExit.Cancelled;
-            }
-
-            allSucceeded = false;
-            var remaining = total - k;
-            if (exitCode == EngineExit.Cancelled)
-            {
-                // 取消：停止整批、跳过剩余项，不计失败
-                ProgressText.Text = EngineExit.ProgressTextFor(exitCode);
-                Log(remaining > 0
-                    ? $"已取消（第 {k}/{total} 项，剩余 {remaining} 项未处理）"
-                    : $"已取消（第 {k}/{total} 项）");
-                break;
-            }
-
-            // 失败即停：退出码非 0 且非 4
-            ProgressText.Text = $"第 {k}/{total} 项失败";
-            Log(remaining > 0
-                ? $"失败：第 {k}/{total} 项 {item.Path} —— {EngineExit.Summary(exitCode)}（已停止，剩余 {remaining} 项未处理）"
-                : $"失败：第 {k}/{total} 项 {item.Path} —— {EngineExit.Summary(exitCode)}（已停止）");
-            SystemSounds.Exclamation.Play();
-            break;
-        }
-
-        // 全部成功：进度文字保持最后一项的完成文字，播放提示音；取消不播放提示音
-        if (allSucceeded)
+        // 全部成功播放提示音；取消不播放提示音；失败播放警示音
+        if (result.AllSucceeded)
             SystemSounds.Asterisk.Play();
+        else if (!result.Cancelled)
+            SystemSounds.Exclamation.Play();
 
         SetRunningState(false);
 
@@ -676,9 +584,9 @@ public partial class MainWindow : Window
         }
     }
 
-    // 按界面设置快照为单个输入项构建引擎参数
-    private bool TryBuildArgs(string input, bool convertOnly, ModelEntry m, List<string> args, out string error)
-        => EngineArgs.TryBuild(new EngineArgsRequest
+    // 按界面设置快照为一个输入项构建参数请求
+    private EngineArgsRequest BuildArgsRequest(string input, bool convertOnly, ModelEntry m)
+        => new EngineArgsRequest
         {
             Input = input,
             ConvertOnly = convertOnly,
@@ -697,7 +605,7 @@ public partial class MainWindow : Window
             DeleteInput = _deleteInput,
             SequenceRename = _sequenceRename,
             Convert = _convertSettings,
-        }, args, out error);
+        };
 
     // 运行态切换：开始与取消互斥；处理中禁止拖入与改列表，输入框与浏览灰置
     private void SetRunningState(bool running)
@@ -728,13 +636,13 @@ public partial class MainWindow : Window
     // 勾选「只转换不超分」：模型、尺寸模式、降噪与输出四组与文件处理栏灰置（转换的文件处理在设置窗口里单独配置）
     private void OnConvertOnlyChanged(object sender, RoutedEventArgs e)
     {
-        _convertOnly = ConvertOnlyCheck.IsChecked == true;
+        _convertSettings.ConvertOnly = ConvertOnlyCheck.IsChecked == true;
         ApplyConvertOnlyState();
     }
 
     private void ApplyConvertOnlyState()
     {
-        var enabled = !_convertOnly;
+        var enabled = !_convertSettings.ConvertOnly;
         ModelGroup.IsEnabled = enabled;
         SizeModeGroup.IsEnabled = enabled;
         DenoiseOutputGroup.IsEnabled = enabled;
@@ -768,9 +676,8 @@ public partial class MainWindow : Window
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
     private void OnCancel(object sender, RoutedEventArgs e)
     {
-        _cancelRequested = true;
         CancelButton.IsEnabled = false;
-        EngineClient.RequestCancel();
+        _runner?.RequestCancel();
     }
 
     // 工单 17：日志为可复制、自动换行的只读文本
@@ -812,18 +719,7 @@ public partial class MainWindow : Window
         s.SequenceRename = _sequenceRename;
 
         // 格式转换：勾选状态与设置窗口各项（同样与模型无关）
-        s.ConvertOnly = _convertOnly;
-        s.ConvertTargetFormat = _convertSettings.TargetFormat;
-        s.ConvertClearInput = _convertSettings.ClearInput;
-        s.ConvertJpgQuality = _convertSettings.JpgQuality;
-        s.ConvertJpgSubsampling = _convertSettings.JpgSubsampling;
-        s.ConvertPngKeepAlpha = _convertSettings.PngKeepAlpha;
-        s.ConvertWebpQuality = _convertSettings.WebpQuality;
-        s.ConvertWebpLossless = _convertSettings.WebpLossless;
-        s.ConvertAddSuffix = _convertSettings.AddSuffix;
-        s.ConvertOnExist = _convertSettings.OnExist;
-        s.ConvertDeleteInput = _convertSettings.DeleteInput;
-        s.ConvertSequenceRename = _convertSettings.SequenceRename;
+        s.Convert = _convertSettings;
 
         // 降噪记忆：全局槽写当前值，独立槽按已加载模型清单生成（没被用户碰过的模型
         // 写其默认档，键因此在 setting.ini 里总是可见）；键名按 ini 语法回读
@@ -842,6 +738,29 @@ public partial class MainWindow : Window
 
         SettingsStore.Save(s);
     }
+
+    // 引擎任务编排的界面回调实现：Log/BeginItem/SetProgressText 由编排在 UI 线程上调用；
+    // ApplyUpdate 来自引擎回调线程，经 Dispatcher 切回 UI 线程
+    private sealed class EngineRunView : IEngineRunView
+    {
+        private readonly MainWindow _window;
+
+        public EngineRunView(MainWindow window) => _window = window;
+
+        public void Log(string line) => _window.Log(line);
+
+        public void ApplyUpdate(EngineLineUpdate update, int itemIndex, int total)
+            => _window.Dispatcher.Invoke(() => _window.ApplyEngineUpdate(update, itemIndex, total));
+
+        public void BeginItem(int itemIndex, int total)
+        {
+            _window.CancelButton.IsEnabled = true;
+            _window.Progress.Value = 0;
+            _window.ProgressText.Text = total > 1 ? $"第 {itemIndex}/{total} 项" : "";
+        }
+
+        public void SetProgressText(string text) => _window.ProgressText.Text = text;
+    }
 }
 
 // ---- 工单 27：iu_engine.dll 导入面（C API 见 engine/src/engine_api.h）----
@@ -852,9 +771,14 @@ internal static class EngineApi
     public delegate void LineCb(IntPtr lineUtf8, IntPtr user);
 
     [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int iu_run(int argc,
+    public static extern int iu_run_events(int argc,
         [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
-        LineCb outCb, LineCb errCb, IntPtr user);
+        LineCb outCb, LineCb errCb, LineCb eventCb, IntPtr user);
+
+    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int iu_plan_run(int argc,
+        [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
+        LineCb outCb, LineCb errCb, LineCb eventCb, IntPtr user);
 
     [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
     public static extern void iu_request_cancel();
@@ -893,10 +817,16 @@ public static class EngineClient
         return list;
     }
 
-    // ---- 工单 27：引擎 P/Invoke（进程内调用），行协议与进程版字节一致 ----
-    public static int Run(string[] args, Action<string> onStdoutLine, Action<string> onStderrLine)
+    // ---- 引擎 P/Invoke（进程内调用）：结构化事件 + 原始人读行 ----
+    public static int Run(string[] args, Action<EngineEvent> onEvent,
+                          Action<string> onStdoutLine, Action<string> onStderrLine)
     {
         // 引擎回调行为 UTF-8 且带结尾换行；去尾后空行不透传。回调委托在同步调用期内由托管栈根持有，无 GC 风险
+        var eventCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
+        {
+            var ev = EngineEvent.FromJson(CleanLine(p));
+            if (ev != null) onEvent(ev);
+        });
         var outCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
         {
             var s = CleanLine(p);
@@ -914,7 +844,7 @@ public static class EngineClient
 
         try
         {
-            return EngineApi.iu_run(argv.Length, argv, outCb, errCb, IntPtr.Zero);
+            return EngineApi.iu_run_events(argv.Length, argv, outCb, errCb, eventCb, IntPtr.Zero);
         }
         catch (DllNotFoundException)
         {
@@ -923,9 +853,32 @@ public static class EngineClient
         }
         catch (EntryPointNotFoundException)
         {
-            onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run 导出）");
+            onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run_events 导出）");
             return -1;
         }
+    }
+
+    // 参数预检：走引擎只读计划面，取首个参数错误的稳定错误码；通过返回 null
+    public static string CheckArgs(string[] args)
+    {
+        string code = null;
+        var eventCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
+        {
+            var ev = EngineEvent.FromJson(CleanLine(p));
+            if (ev != null && ev.Kind == "error" && code == null && ev.Code.Length > 0) code = ev.Code;
+        });
+
+        var argv = new string[args.Length + 1];
+        argv[0] = "ImageUpscale"; // 占位，引擎解析从 argv[1] 开始
+        Array.Copy(args, 0, argv, 1, args.Length);
+
+        try
+        {
+            EngineApi.iu_plan_run(argv.Length, argv, null, null, eventCb, IntPtr.Zero);
+        }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
+        return code;
     }
 
     // 取消当前运行中的任务（引擎在检查点自查；可在任意线程调用）

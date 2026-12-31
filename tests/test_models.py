@@ -1,8 +1,13 @@
 """工单 03：全部打包模型 + 降噪档位映射"""
+import ctypes
+import json
+import os
+from pathlib import Path
+
 import pytest
 from PIL import Image
 
-from conftest import MODELS_DIR, REPO, make_png, needs_engine, run_engine
+from conftest import ENGINE_LIB, MODELS_DIR, REPO, make_png, needs_engine, run_engine
 
 
 def _smoke(workdir, model, scale):
@@ -272,3 +277,87 @@ def test_realesrgan_cpu_path_has_no_debug_output(workdir):
     assert "[DBG]" not in p.stderr, p.stderr
     assert "%" not in p.stderr, p.stderr
     assert "progress 1/1" in p.stdout, p.stdout
+
+
+# ---- 模型清单的降噪档位与 AUTO 资格 ----
+
+LIST_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
+DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
+needs_dll = pytest.mark.skipif(not DLL.exists(), reason="engine library not built")
+
+
+def _list_models(models_dir):
+    """直调引擎只读查询面 iu_list_models；返回 {模型 id: JSON 字典}。"""
+    lib = ctypes.CDLL(str(DLL))
+    lib.iu_list_models.argtypes = [ctypes.c_wchar_p, LIST_CB, ctypes.c_void_p]
+    lib.iu_list_models.restype = ctypes.c_int
+    lines = []
+
+    def on_line(line, _user):
+        lines.append(line.decode("utf-8", "replace"))
+
+    cb = LIST_CB(on_line)
+    assert lib.iu_list_models(str(models_dir), cb, None) == 0
+    return {m["id"]: m for m in (json.loads(line) for line in lines if line.strip())}
+
+
+@needs_dll
+def test_list_models_denoise_fields_match_manifest():
+    """清单新增 denoiseLevels（升序 0-3）与 denoiseAuto，原有字段保留。"""
+    models = _list_models(MODELS_DIR)
+    expected = {
+        "waifu2x_cunet": ([0, 1, 2, 3], True),
+        "realesr-general-x4v3": ([0, 1, 2, 3], True),
+        "realcugan-pro": ([0, 3], False),
+        "digital-art-4x": ([0], False),
+        "mangajanai-1600p-2x": ([0], False),
+    }
+    for model_id, (levels, auto) in expected.items():
+        assert models[model_id]["denoiseLevels"] == levels, model_id
+        assert models[model_id]["denoiseAuto"] is auto, model_id
+    for model_id, m in models.items():
+        # 档位与原始 denoise 映射一致（只列引擎声明并接受的档位）
+        assert m["denoiseLevels"] == sorted(int(k) for k in m["denoise"]), model_id
+        assert m["denoiseAuto"] == all(str(l) in m["denoise"] for l in (0, 1, 2, 3)), model_id
+        for key in ("id", "display", "group", "arch", "dir", "scales", "prepad",
+                    "inBlob", "outBlob", "tileauto", "denoise"):
+            assert key in m, (model_id, key)
+
+
+@needs_dll
+@needs_engine
+def test_list_models_denoise_fields_agree_with_engine_validation(tmp_path, workdir):
+    """清单给出的档位与 AUTO 资格必须和引擎参数校验一致。"""
+    md = tmp_path / "models"
+    md.mkdir()
+    (md / "manifest.conf").write_text(
+        "model full\ndisplay full\ngroup manga\narch waifu2x\ndir ghost\n"
+        "scale 2\nprepad 2\nin in0\nout out0\n"
+        "denoise none 0\ndenoise low 1\ndenoise mid 2\ndenoise high 3\n"
+        "model partial\ndisplay partial\ngroup manga\narch waifu2x\ndir ghost\n"
+        "scale 2\nprepad 2\nin in0\nout out0\n"
+        "denoise none no-denoise\ndenoise high denoise3x\n"
+        "model no-none\ndisplay no-none\ngroup manga\narch waifu2x\ndir ghost\n"
+        "scale 2\nprepad 2\nin in0\nout out0\n"
+        "denoise low 1\ndenoise mid 2\ndenoise high 3\n",
+        encoding="utf-8")
+
+    models = _list_models(md)
+    assert (models["full"]["denoiseLevels"], models["full"]["denoiseAuto"]) == ([0, 1, 2, 3], True)
+    assert (models["partial"]["denoiseLevels"], models["partial"]["denoiseAuto"]) == ([0, 3], False)
+    assert (models["no-none"]["denoiseLevels"], models["no-none"]["denoiseAuto"]) == ([1, 2, 3], False)
+
+    inp = workdir / "in.png"
+    make_png(inp, size=(48, 32))
+    # AUTO 资格 = 引擎接受 --denoise auto；否则参数错误（退出码 1）
+    for model_id, accepted in (("full", True), ("partial", False)):
+        p = run_engine(["-i", inp, "-m", model_id, "--models-dir", md, "--denoise", "auto", "-g", "-1"])
+        if accepted:
+            assert p.returncode == 2, (model_id, p.returncode, p.stderr)  # 参数通过，权重缺失
+        else:
+            assert p.returncode == 1, (model_id, p.returncode, p.stderr)
+    # 未列出的档位被引擎拒绝；列出的档位通过参数校验（权重缺失 → 退出码 2）
+    p = run_engine(["-i", inp, "-m", "no-none", "--models-dir", md, "--denoise", "none", "-g", "-1"])
+    assert p.returncode == 1, (p.returncode, p.stderr)
+    p = run_engine(["-i", inp, "-m", "partial", "--models-dir", md, "--denoise", "high", "-g", "-1"])
+    assert p.returncode == 2, (p.returncode, p.stderr)

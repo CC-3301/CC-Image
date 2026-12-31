@@ -1,6 +1,5 @@
 using System.IO;
 using System.Text;
-using System.Text.Json;
 
 namespace ImageUpscaleGui;
 
@@ -24,47 +23,10 @@ public class SettingsStore
     public bool DeleteInput = DefaultDeleteInput;
     // 序列化重命名开关（true = 开；setting.ini 键 LastSeqRename）
     public bool SequenceRename = DefaultSequenceRename;
-    // 格式转换：勾选状态与设置窗口各项（默认值见格式转换分册）
-    public bool ConvertOnly;
-    public string ConvertTargetFormat = "jpg"; // jpg | png | webp
-    public bool ConvertClearInput;
-    public int ConvertJpgQuality = 90;
-    public string ConvertJpgSubsampling = "420"; // 420 | 422 | 444
-    public bool ConvertPngKeepAlpha = true;
-    public int ConvertWebpQuality = 90;
-    public bool ConvertWebpLossless;
-    // 格式转换的文件处理（与超分「文件处理」栏的 AddSuffix / DeleteInput / SequenceRename 互不共享）
-    public string ConvertAddSuffix = DefaultAddSuffixToken;
-    public string ConvertOnExist = DefaultOnExistToken; // 输出已存在时：replace | skip | rename
-    public bool ConvertDeleteInput;
-    public bool ConvertSequenceRename;
-    // 批量重命名窗口：页签顺序与启用勾选、各页规则、模板与预设、底部两个开关
-    public string BatchRenameTabOrder = DefaultBatchRenameTabOrder;
-    public bool BatchRenameReplaceEnabled = true;
-    public bool BatchRenameSeqEnabled = true;
-    public bool BatchRenameAddEnabled = true;
-    public bool BatchRenameDeleteEnabled = true;
-    public string BatchRenameReplaceFind = "";
-    public string BatchRenameReplaceWith = "";
-    public bool BatchRenameReplaceRegex;
-    public bool BatchRenameReplaceCaseSensitive;
-    public string BatchRenameSeqTemplate = DefaultBatchRenameTemplate;
-    public int BatchRenameSeqStart = 1;
-    public int BatchRenameSeqStep = 1;
-    public int BatchRenameSeqDigits = 3;
-    public bool BatchRenameSeqPad;
-    public List<string> BatchRenameSeqPresets = new(DefaultBatchRenamePresets);
-    public string BatchRenameAddPrefix = "";
-    public string BatchRenameAddSuffix = "";
-    public bool BatchRenameAddByPos;
-    public int BatchRenameAddPos = 1;
-    public string BatchRenameAddPosText = "";
-    public string BatchRenameDeleteKeyword = "";
-    public bool BatchRenameDeleteByPos;
-    public int BatchRenameDeletePos = 1;
-    public int BatchRenameDeleteCount = 1;
-    public bool BatchRenameClearAfter;
-    public bool BatchRenameOverwrite;
+    // 格式转换：字段、默认值、setting.ini 读写与校验见 FormatConvertSettings
+    public FormatConvertSettings Convert = new();
+    // 批量重命名窗口：字段、默认值、setting.ini 读写与校验见 BatchRenameRules
+    public BatchRenameRules BatchRename = new();
     // 工单 49：降噪档位记忆 —— Denoise 是档位齐备的模型共用的全局槽（LastDenoise；-1 = 自动）；
     // DenoiseByModel 是档位不齐的模型各自的独立槽（LastDenoise_<modelId>；无键 = 无记录 → 回退默认档）
     public int Denoise = -1;
@@ -119,11 +81,6 @@ public class SettingsStore
     internal const int DefaultOnExistIndex = 0;
     internal static readonly string DefaultOnExistToken = OnExistTokens[DefaultOnExistIndex];
 
-    // 批量重命名的默认取值：页签顺序、序号模板、预设列表
-    internal const string DefaultBatchRenameTabOrder = "replace,seq,add,del";
-    internal const string DefaultBatchRenameTemplate = "#";
-    internal static readonly string[] DefaultBatchRenamePresets = { "#", "#. <SELF>", "#—<SELF>", "#_<SELF>", "pic_#", "file_#" };
-
     // ini 值 / token → 下拉序号（缺键 / 非法值回退默认「替换」）
     internal static int OnExistIndexFrom(string token)
     {
@@ -175,13 +132,11 @@ public class SettingsStore
     internal static readonly string[] DenoiseLabels = { "自动", "无", "低", "中", "高" };
     internal static readonly string[] DenoiseTokens = { "auto", "none", "low", "mid", "high" };
 
-    // 工单 49：档位域由表长派生（下标 = 档位 + 1 → 档位 ∈ [-1, 表长 - 2]）——往表里加档时，
-    // ModelEntry 的可用档位枚举与下面的下标边界自动跟上，不必再改字面量
-    internal static IEnumerable<int> AllDenoiseLevels => Enumerable.Range(-1, DenoiseTokens.Length);
+    // 档位域由表长派生（下标 = 档位 + 1 → 档位 ∈ [-1, 表长 - 2]）
     internal static int MaxDenoiseLevel => DenoiseTokens.Length - 2;
 
     // 档位 → 表下标；域外**不静默当「自动」**（值来自另一个集合的查表
-    // 先 find 再取值）。调用点传入的都是经 ModelEntry.IsDenoiseLevelAvailable / Load 校验过的档位，
+    // 先 find 再取值）。调用点传入的都是经 ModelEntry.DenoiseOptions / Load 校验过的档位，
     // 域外即代码错误
     private static int DenoiseIndex(int level) => level >= -1 && level <= MaxDenoiseLevel
         ? level + 1
@@ -246,49 +201,9 @@ public class SettingsStore
             s.DeleteInput = map.TryGetValue("LastDeleteInput", out v) ? v == "1" : DefaultDeleteInput;
             // 序列化重命名：同样只认 "1" 为开，缺键 / 非法值回退默认**关**
             s.SequenceRename = map.TryGetValue("LastSeqRename", out v) ? v == "1" : DefaultSequenceRename;
-            // 格式转换：开关只认 "1" 为开；目标格式/二次采样系数按合法取值校验；质量 0-100
-            s.ConvertOnly = map.TryGetValue("LastConvertOnly", out v) && v == "1";
-            s.ConvertTargetFormat = map.TryGetValue("LastConvertTargetFormat", out v) && v is "jpg" or "png" or "webp" ? v : "jpg";
-            s.ConvertClearInput = map.TryGetValue("LastConvertClearInput", out v) && v == "1";
-            s.ConvertJpgQuality = TryQuality(map, "LastConvertJpgQuality", 90);
-            s.ConvertJpgSubsampling = map.TryGetValue("LastConvertJpgSubsampling", out v) && v is "420" or "422" or "444" ? v : "420";
-            // 保留透明通道默认开：只有明确写 "0" 才算关
-            s.ConvertPngKeepAlpha = !(map.TryGetValue("LastConvertPngKeepAlpha", out v) && v == "0");
-            s.ConvertWebpQuality = TryQuality(map, "LastConvertWebpQuality", 90);
-            s.ConvertWebpLossless = map.TryGetValue("LastConvertWebpLossless", out v) && v == "1";
-            // 格式转换的文件处理：添加后缀同超分口径（缺键/非法值回退开（两者）），两个开关只认 "1" 为开
-            s.ConvertAddSuffix = AddSuffixTokenFrom(map.TryGetValue("LastConvertAddSuffix", out v) ? v : null);
-            s.ConvertOnExist = map.TryGetValue("LastConvertOnExist", out v) && Array.IndexOf(OnExistTokens, v) >= 0 ? v : DefaultOnExistToken;
-            s.ConvertDeleteInput = map.TryGetValue("LastConvertDeleteInput", out v) && v == "1";
-            s.ConvertSequenceRename = map.TryGetValue("LastConvertSeqRename", out v) && v == "1";
-            // 批量重命名：页签顺序与勾选、四页字段、模板与预设、底部开关；勾选默认开（只有明确写 "0" 才算关）
-            s.BatchRenameTabOrder = BatchRenameEvaluator.NormalizeTabOrder(
-                map.TryGetValue("LastBatchRenameTabOrder", out v) ? v : DefaultBatchRenameTabOrder);
-            s.BatchRenameReplaceEnabled = !(map.TryGetValue("LastBatchRenameReplaceEnabled", out v) && v == "0");
-            s.BatchRenameSeqEnabled = !(map.TryGetValue("LastBatchRenameSeqEnabled", out v) && v == "0");
-            s.BatchRenameAddEnabled = !(map.TryGetValue("LastBatchRenameAddEnabled", out v) && v == "0");
-            s.BatchRenameDeleteEnabled = !(map.TryGetValue("LastBatchRenameDeleteEnabled", out v) && v == "0");
-            s.BatchRenameReplaceFind = map.TryGetValue("LastBatchRenameReplaceFind", out v) ? v : "";
-            s.BatchRenameReplaceWith = map.TryGetValue("LastBatchRenameReplaceWith", out v) ? v : "";
-            s.BatchRenameReplaceRegex = map.TryGetValue("LastBatchRenameReplaceRegex", out v) && v == "1";
-            s.BatchRenameReplaceCaseSensitive = map.TryGetValue("LastBatchRenameReplaceCaseSensitive", out v) && v == "1";
-            s.BatchRenameSeqTemplate = map.TryGetValue("LastBatchRenameSeqTemplate", out v) ? v : DefaultBatchRenameTemplate;
-            s.BatchRenameSeqStart = TryRangedInt(map, "LastBatchRenameSeqStart", 1, 0, int.MaxValue);
-            s.BatchRenameSeqStep = TryRangedInt(map, "LastBatchRenameSeqStep", 1, 1, int.MaxValue);
-            s.BatchRenameSeqDigits = TryRangedInt(map, "LastBatchRenameSeqDigits", 3, 1, 9);
-            s.BatchRenameSeqPad = map.TryGetValue("LastBatchRenameSeqPad", out v) && v == "1";
-            s.BatchRenameSeqPresets = BatchRenamePresetsFrom(map.TryGetValue("LastBatchRenameSeqPresets", out v) ? v : null);
-            s.BatchRenameAddPrefix = map.TryGetValue("LastBatchRenameAddPrefix", out v) ? v : "";
-            s.BatchRenameAddSuffix = map.TryGetValue("LastBatchRenameAddSuffix", out v) ? v : "";
-            s.BatchRenameAddByPos = map.TryGetValue("LastBatchRenameAddByPos", out v) && v == "1";
-            s.BatchRenameAddPos = TryRangedInt(map, "LastBatchRenameAddPos", 1, 0, int.MaxValue);
-            s.BatchRenameAddPosText = map.TryGetValue("LastBatchRenameAddPosText", out v) ? v : "";
-            s.BatchRenameDeleteKeyword = map.TryGetValue("LastBatchRenameDeleteKeyword", out v) ? v : "";
-            s.BatchRenameDeleteByPos = map.TryGetValue("LastBatchRenameDeleteByPos", out v) && v == "1";
-            s.BatchRenameDeletePos = TryRangedInt(map, "LastBatchRenameDeletePos", 1, 1, int.MaxValue);
-            s.BatchRenameDeleteCount = TryRangedInt(map, "LastBatchRenameDeleteCount", 1, 0, int.MaxValue);
-            s.BatchRenameClearAfter = map.TryGetValue("LastBatchRenameClearAfter", out v) && v == "1";
-            s.BatchRenameOverwrite = map.TryGetValue("LastBatchRenameOverwrite", out v) && v == "1";
+            // 格式转换与批量重命名：字段、默认值与校验归各自设置对象
+            s.Convert.LoadIni(map);
+            s.BatchRename.LoadIni(map);
 
             // 工单 49：降噪记忆（全局槽缺键/非法值 → 默认「自动」；独立槽的非法条目丢弃 → 该模型回退默认档）
             s.Denoise = map.TryGetValue("LastDenoise", out v) ? DenoiseLevelOfToken(v) : -1;
@@ -321,30 +236,6 @@ public class SettingsStore
     private static int TryPositiveInt(Dictionary<string, string> map, string key)
         => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n > 0 ? n : 0;
 
-    // 质量参数按 0–100 校验，越界/非法回退默认值
-    private static int TryQuality(Dictionary<string, string> map, string key, int fallback)
-        => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n >= 0 && n <= 100 ? n : fallback;
-
-    // 批量重命名的数值字段：解析失败回退默认值，越界钳到范围内
-    private static int TryRangedInt(Dictionary<string, string> map, string key, int fallback, int min, int max)
-        => map.TryGetValue(key, out var v) && int.TryParse(v, out var n) ? Math.Clamp(n, min, max) : fallback;
-
-    // 批量重命名的预设列表：JSON 数组；缺键或损坏回退默认六项，合法的空数组保留为空
-    private static List<string> BatchRenamePresetsFrom(string value)
-    {
-        if (value == null)
-            return new List<string>(DefaultBatchRenamePresets);
-        try
-        {
-            var list = JsonSerializer.Deserialize<List<string>>(value);
-            return list ?? new List<string>(DefaultBatchRenamePresets);
-        }
-        catch (JsonException)
-        {
-            return new List<string>(DefaultBatchRenamePresets);
-        }
-    }
-
     public static void Save(SettingsStore s)
     {
         try
@@ -361,45 +252,9 @@ public class SettingsStore
             sb.AppendLine($"LastAddSuffix={s.AddSuffix}");
             sb.AppendLine($"LastDeleteInput={(s.DeleteInput ? 1 : 0)}");
             sb.AppendLine($"LastSeqRename={(s.SequenceRename ? 1 : 0)}");
-            sb.AppendLine($"LastConvertOnly={(s.ConvertOnly ? 1 : 0)}");
-            sb.AppendLine($"LastConvertTargetFormat={s.ConvertTargetFormat}");
-            sb.AppendLine($"LastConvertClearInput={(s.ConvertClearInput ? 1 : 0)}");
-            sb.AppendLine($"LastConvertJpgQuality={s.ConvertJpgQuality}");
-            sb.AppendLine($"LastConvertJpgSubsampling={s.ConvertJpgSubsampling}");
-            sb.AppendLine($"LastConvertPngKeepAlpha={(s.ConvertPngKeepAlpha ? 1 : 0)}");
-            sb.AppendLine($"LastConvertWebpQuality={s.ConvertWebpQuality}");
-            sb.AppendLine($"LastConvertWebpLossless={(s.ConvertWebpLossless ? 1 : 0)}");
-            sb.AppendLine($"LastConvertAddSuffix={s.ConvertAddSuffix}");
-            sb.AppendLine($"LastConvertOnExist={s.ConvertOnExist}");
-            sb.AppendLine($"LastConvertDeleteInput={(s.ConvertDeleteInput ? 1 : 0)}");
-            sb.AppendLine($"LastConvertSeqRename={(s.ConvertSequenceRename ? 1 : 0)}");
-            // 批量重命名：页签与各页规则、模板与预设、底部开关
-            sb.AppendLine($"LastBatchRenameTabOrder={s.BatchRenameTabOrder}");
-            sb.AppendLine($"LastBatchRenameReplaceEnabled={(s.BatchRenameReplaceEnabled ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameSeqEnabled={(s.BatchRenameSeqEnabled ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameAddEnabled={(s.BatchRenameAddEnabled ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameDeleteEnabled={(s.BatchRenameDeleteEnabled ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameReplaceFind={s.BatchRenameReplaceFind}");
-            sb.AppendLine($"LastBatchRenameReplaceWith={s.BatchRenameReplaceWith}");
-            sb.AppendLine($"LastBatchRenameReplaceRegex={(s.BatchRenameReplaceRegex ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameReplaceCaseSensitive={(s.BatchRenameReplaceCaseSensitive ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameSeqTemplate={s.BatchRenameSeqTemplate}");
-            sb.AppendLine($"LastBatchRenameSeqStart={s.BatchRenameSeqStart}");
-            sb.AppendLine($"LastBatchRenameSeqStep={s.BatchRenameSeqStep}");
-            sb.AppendLine($"LastBatchRenameSeqDigits={s.BatchRenameSeqDigits}");
-            sb.AppendLine($"LastBatchRenameSeqPad={(s.BatchRenameSeqPad ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameSeqPresets={JsonSerializer.Serialize(s.BatchRenameSeqPresets)}");
-            sb.AppendLine($"LastBatchRenameAddPrefix={s.BatchRenameAddPrefix}");
-            sb.AppendLine($"LastBatchRenameAddSuffix={s.BatchRenameAddSuffix}");
-            sb.AppendLine($"LastBatchRenameAddByPos={(s.BatchRenameAddByPos ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameAddPos={s.BatchRenameAddPos}");
-            sb.AppendLine($"LastBatchRenameAddPosText={s.BatchRenameAddPosText}");
-            sb.AppendLine($"LastBatchRenameDeleteKeyword={s.BatchRenameDeleteKeyword}");
-            sb.AppendLine($"LastBatchRenameDeleteByPos={(s.BatchRenameDeleteByPos ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameDeletePos={s.BatchRenameDeletePos}");
-            sb.AppendLine($"LastBatchRenameDeleteCount={s.BatchRenameDeleteCount}");
-            sb.AppendLine($"LastBatchRenameClearAfter={(s.BatchRenameClearAfter ? 1 : 0)}");
-            sb.AppendLine($"LastBatchRenameOverwrite={(s.BatchRenameOverwrite ? 1 : 0)}");
+            // 格式转换与批量重命名：键名与顺序归各自设置对象
+            s.Convert.AppendIni(sb);
+            s.BatchRename.AppendIni(sb);
             // 工单 49：降噪记忆（全局槽 + 档位不齐模型各自的独立槽；键序稳定便于 diff/手改）
             sb.AppendLine($"LastDenoise={DenoiseTokenOfLevel(s.Denoise)}");
             foreach (var kv in s.DenoiseByModel.OrderBy(kv => kv.Key, StringComparer.Ordinal))

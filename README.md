@@ -18,6 +18,9 @@ scripts\engine-build.bat
 # GUI（WPF，.NET 8）→ ImageUpscale.exe
 dotnet build gui\ImageUpscaleGui.csproj -c Release
 
+# GUI 测试（纯 C# 模块与引擎调用适配器缝，不依赖 WPF）
+dotnet test tests\GuiTests\ImageUpscaleGui.Tests.csproj -c Release
+
 # 一键打包 portable zip（引擎融合进单文件，输出 dist\vX.Y.Z\）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version vX.Y.Z
 ```

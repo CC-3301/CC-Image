@@ -50,14 +50,6 @@ public partial class BatchRenameWindow : Window
         Error,
     }
 
-    // 撤销记录：只存最近一次执行成功改名的映射
-    private sealed class UndoEntry
-    {
-        public string Directory = "";
-        public string OldName = "";
-        public string NewName = "";
-    }
-
     private static readonly Brush TabInactiveBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEC));
     private static readonly Brush TabBorderBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0xC6, 0xC6));
     private static readonly Brush TabOffBrush = new SolidColorBrush(Color.FromRgb(0x99, 0x99, 0x99));
@@ -89,6 +81,9 @@ public partial class BatchRenameWindow : Window
     private Point _dragStart;
     private bool _draggingTab;
 
+    // 批量重命名规则的唯一持有对象：界面改动同步进它，关闭时整块落盘
+    private BatchRenameRules _rules = new();
+
     // 序号页预设列表
     private readonly List<string> _presets = new();
 
@@ -103,12 +98,12 @@ public partial class BatchRenameWindow : Window
     private SortColumn _sortColumn = SortColumn.Name;
     private bool _sortAscending = true;
 
-    private List<BatchRenameRow> _rows = new();
+    private BatchRenamePlan _plan = new();
     private bool _suppressRuleEvents = true;
     private bool _executing;
 
     // 最近一次执行的撤销记录
-    private List<UndoEntry> _undo;
+    private List<BatchRenameUndoEntry> _undo;
 
     public BatchRenameWindow()
     {
@@ -128,107 +123,91 @@ public partial class BatchRenameWindow : Window
 
     private void LoadSettings()
     {
-        var s = SettingsStore.Load();
+        _rules = SettingsStore.Load().BatchRename;
         _tabOrder.Clear();
-        _tabOrder.AddRange(BatchRenameEvaluator.NormalizeTabOrder(s.BatchRenameTabOrder).Split(','));
-        _tabEnabled[BatchRenameEvaluator.TabReplace] = s.BatchRenameReplaceEnabled;
-        _tabEnabled[BatchRenameEvaluator.TabSeq] = s.BatchRenameSeqEnabled;
-        _tabEnabled[BatchRenameEvaluator.TabAdd] = s.BatchRenameAddEnabled;
-        _tabEnabled[BatchRenameEvaluator.TabDelete] = s.BatchRenameDeleteEnabled;
+        _tabOrder.AddRange(_rules.TabOrder.Split(','));
+        _tabEnabled[BatchRenameEvaluator.TabReplace] = _rules.ReplaceEnabled;
+        _tabEnabled[BatchRenameEvaluator.TabSeq] = _rules.SeqEnabled;
+        _tabEnabled[BatchRenameEvaluator.TabAdd] = _rules.AddEnabled;
+        _tabEnabled[BatchRenameEvaluator.TabDelete] = _rules.DeleteEnabled;
         _presets.Clear();
-        _presets.AddRange(s.BatchRenameSeqPresets);
+        _presets.AddRange(_rules.SeqPresets);
 
-        ReplaceFindInput.Text = s.BatchRenameReplaceFind;
-        ReplaceWithInput.Text = s.BatchRenameReplaceWith;
-        ReplaceRegexCheck.IsChecked = s.BatchRenameReplaceRegex;
-        ReplaceCaseCheck.IsChecked = s.BatchRenameReplaceCaseSensitive;
+        ReplaceFindInput.Text = _rules.ReplaceFind;
+        ReplaceWithInput.Text = _rules.ReplaceWith;
+        ReplaceRegexCheck.IsChecked = _rules.ReplaceRegex;
+        ReplaceCaseCheck.IsChecked = _rules.ReplaceCaseSensitive;
 
-        SeqTemplateInput.Text = s.BatchRenameSeqTemplate;
-        _seqStart = s.BatchRenameSeqStart;
-        _seqStep = s.BatchRenameSeqStep;
-        _seqDigits = s.BatchRenameSeqDigits;
+        SeqTemplateInput.Text = _rules.SeqTemplate;
+        _seqStart = _rules.SeqStart;
+        _seqStep = _rules.SeqStep;
+        _seqDigits = _rules.SeqDigits;
         SeqStartInput.Text = _seqStart.ToString();
         SeqStepInput.Text = _seqStep.ToString();
         SeqDigitsInput.Text = _seqDigits.ToString();
-        SeqPadCheck.IsChecked = s.BatchRenameSeqPad;
+        SeqPadCheck.IsChecked = _rules.SeqPad;
 
-        AddPrefixInput.Text = s.BatchRenameAddPrefix;
-        AddSuffixInput.Text = s.BatchRenameAddSuffix;
-        AddByPosCheck.IsChecked = s.BatchRenameAddByPos;
-        _addPos = s.BatchRenameAddPos;
+        AddPrefixInput.Text = _rules.AddPrefix;
+        AddSuffixInput.Text = _rules.AddSuffix;
+        AddByPosCheck.IsChecked = _rules.AddByPos;
+        _addPos = _rules.AddPos;
         AddPosInput.Text = _addPos.ToString();
-        AddPosTextInput.Text = s.BatchRenameAddPosText;
+        AddPosTextInput.Text = _rules.AddPosText;
 
-        DelKeywordInput.Text = s.BatchRenameDeleteKeyword;
-        DelByPosCheck.IsChecked = s.BatchRenameDeleteByPos;
-        _delPos = s.BatchRenameDeletePos;
-        _delCount = s.BatchRenameDeleteCount;
+        DelKeywordInput.Text = _rules.DelKeyword;
+        DelByPosCheck.IsChecked = _rules.DelByPos;
+        _delPos = _rules.DelPos;
+        _delCount = _rules.DelCount;
         DelPosInput.Text = _delPos.ToString();
         DelCountInput.Text = _delCount.ToString();
 
-        ClearAfterCheck.IsChecked = s.BatchRenameClearAfter;
-        OverwriteCheck.IsChecked = s.BatchRenameOverwrite;
+        ClearAfterCheck.IsChecked = _rules.ClearAfter;
+        OverwriteCheck.IsChecked = _rules.Overwrite;
     }
 
     protected override void OnClosed(EventArgs e)
     {
         ClosePresetPopup();
         var s = SettingsStore.Load();
-        s.BatchRenameTabOrder = string.Join(",", _tabOrder);
-        s.BatchRenameReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
-        s.BatchRenameSeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
-        s.BatchRenameAddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
-        s.BatchRenameDeleteEnabled = _tabEnabled[BatchRenameEvaluator.TabDelete];
-        s.BatchRenameReplaceFind = ReplaceFindInput.Text;
-        s.BatchRenameReplaceWith = ReplaceWithInput.Text;
-        s.BatchRenameReplaceRegex = ReplaceRegexCheck.IsChecked == true;
-        s.BatchRenameReplaceCaseSensitive = ReplaceCaseCheck.IsChecked == true;
-        s.BatchRenameSeqTemplate = SeqTemplateInput.Text;
-        s.BatchRenameSeqStart = _seqStart;
-        s.BatchRenameSeqStep = _seqStep;
-        s.BatchRenameSeqDigits = _seqDigits;
-        s.BatchRenameSeqPad = SeqPadCheck.IsChecked == true;
-        s.BatchRenameSeqPresets = new List<string>(_presets);
-        s.BatchRenameAddPrefix = AddPrefixInput.Text;
-        s.BatchRenameAddSuffix = AddSuffixInput.Text;
-        s.BatchRenameAddByPos = AddByPosCheck.IsChecked == true;
-        s.BatchRenameAddPos = _addPos;
-        s.BatchRenameAddPosText = AddPosTextInput.Text;
-        s.BatchRenameDeleteKeyword = DelKeywordInput.Text;
-        s.BatchRenameDeleteByPos = DelByPosCheck.IsChecked == true;
-        s.BatchRenameDeletePos = _delPos;
-        s.BatchRenameDeleteCount = _delCount;
-        s.BatchRenameClearAfter = ClearAfterCheck.IsChecked == true;
-        s.BatchRenameOverwrite = OverwriteCheck.IsChecked == true;
+        var r = BuildRules();
+        r.TabOrder = string.Join(",", _tabOrder);
+        r.ReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
+        r.SeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
+        r.AddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
+        r.DeleteEnabled = _tabEnabled[BatchRenameEvaluator.TabDelete];
+        r.SeqPresets = new List<string>(_presets);
+        s.BatchRename = r;
         SettingsStore.Save(s);
         base.OnClosed(e);
     }
 
     // ---------- 规则读取 ----------
 
-    private BatchRenameRules BuildRules() => new()
+    // 把控件当前值写回唯一规则对象
+    private BatchRenameRules BuildRules()
     {
-        ReplaceFind = ReplaceFindInput.Text,
-        ReplaceWith = ReplaceWithInput.Text,
-        ReplaceRegex = ReplaceRegexCheck.IsChecked == true,
-        ReplaceCaseSensitive = ReplaceCaseCheck.IsChecked == true,
-        SeqTemplate = SeqTemplateInput.Text,
-        SeqStart = _seqStart,
-        SeqStep = _seqStep,
-        SeqDigits = _seqDigits,
-        SeqPad = SeqPadCheck.IsChecked == true,
-        AddPrefix = AddPrefixInput.Text,
-        AddSuffix = AddSuffixInput.Text,
-        AddByPos = AddByPosCheck.IsChecked == true,
-        AddPos = _addPos,
-        AddPosText = AddPosTextInput.Text,
-        DelKeyword = DelKeywordInput.Text,
-        DelByPos = DelByPosCheck.IsChecked == true,
-        DelPos = _delPos,
-        DelCount = _delCount,
-        ClearAfter = ClearAfterCheck.IsChecked == true,
-        Overwrite = OverwriteCheck.IsChecked == true,
-    };
+        _rules.ReplaceFind = ReplaceFindInput.Text;
+        _rules.ReplaceWith = ReplaceWithInput.Text;
+        _rules.ReplaceRegex = ReplaceRegexCheck.IsChecked == true;
+        _rules.ReplaceCaseSensitive = ReplaceCaseCheck.IsChecked == true;
+        _rules.SeqTemplate = SeqTemplateInput.Text;
+        _rules.SeqStart = _seqStart;
+        _rules.SeqStep = _seqStep;
+        _rules.SeqDigits = _seqDigits;
+        _rules.SeqPad = SeqPadCheck.IsChecked == true;
+        _rules.AddPrefix = AddPrefixInput.Text;
+        _rules.AddSuffix = AddSuffixInput.Text;
+        _rules.AddByPos = AddByPosCheck.IsChecked == true;
+        _rules.AddPos = _addPos;
+        _rules.AddPosText = AddPosTextInput.Text;
+        _rules.DelKeyword = DelKeywordInput.Text;
+        _rules.DelByPos = DelByPosCheck.IsChecked == true;
+        _rules.DelPos = _delPos;
+        _rules.DelCount = _delCount;
+        _rules.ClearAfter = ClearAfterCheck.IsChecked == true;
+        _rules.Overwrite = OverwriteCheck.IsChecked == true;
+        return _rules;
+    }
 
     // ---------- 页签 ----------
 
@@ -595,24 +574,23 @@ public partial class BatchRenameWindow : Window
             : _items.OrderByDescending(SortKey(), NaturalStringComparer.Instance).ToList();
 
         var inputs = sorted.Select(x => new BatchRenameInput { Name = x.Name, Directory = x.Directory }).ToList();
-        var previews = BatchRenameEvaluator.Compute(inputs, _tabOrder, _tabEnabled, BuildRules());
+        _plan = BatchRenameEvaluator.BuildPlan(inputs, _tabOrder, _tabEnabled, BuildRules());
 
         var rows = new List<BatchRenameRow>(sorted.Count);
         for (var i = 0; i < sorted.Count; i++)
         {
             var item = sorted[i];
-            var preview = previews[i];
-            item.LastNewName = preview.NewName;
+            var step = _plan.Steps[i];
+            item.LastNewName = step.NewName;
             rows.Add(new BatchRenameRow
             {
                 Item = item,
                 Name = item.Name,
-                NewName = preview.NewName,
+                NewName = step.NewName,
                 Directory = item.Directory,
-                Error = preview.Error,
+                Error = step.Error,
             });
         }
-        _rows = rows;
         FileList.ItemsSource = rows;
         EmptyHint.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateInteraction();
@@ -726,74 +704,46 @@ public partial class BatchRenameWindow : Window
         if (_executing)
             return;
         RefreshView();
-        var badCount = _rows.Count(r => r.HasError);
+        var plan = _plan;
+        var badCount = plan.Steps.Count(s => s.Error != null);
         if (badCount > 0)
         {
             SetStatus($"有 {badCount} 行不合格，整批禁止执行", StatusKind.Error);
             return;
         }
-        // 只处理新名称与原名不同的行；全部相同则不改任何文件
-        var changes = _rows.Where(r => !string.Equals(r.NewName, r.Name, StringComparison.Ordinal)).ToList();
-        if (changes.Count == 0)
+        // 计划里只处理有改名处置的行；全部不改则不改任何文件
+        if (!plan.Steps.Any(s => s.Action != BatchRenameAction.None))
         {
             SetStatus("没有文件会被改名（新名称与原名称相同）", StatusKind.Info);
             return;
         }
 
-        var rules = BuildRules();
-        var clearAfter = rules.ClearAfter;
-        var overwrite = rules.Overwrite;
-        var undoEntries = new List<UndoEntry>();
-        var ok = 0;
-        var fail = 0;
-        var overwritten = 0;
+        var clearAfter = BuildRules().ClearAfter;
+        var result = new BatchRenameExecutionResult();
 
         SetBusy(true);
         try
         {
-            foreach (var row in changes)
+            result = BatchRenameExecutor.Execute(plan);
+            foreach (var entry in result.UndoEntries)
             {
-                var item = row.Item;
-                var oldName = item.Name;
-                var newName = row.NewName;
-                var directory = item.Directory;
-                var oldFull = item.FullPath;
-                var newFull = Path.Combine(directory, newName);
-                try
+                // 列表中仍存在的对应项同步改为新名
+                var oldFull = Path.Combine(entry.Directory, entry.OldName);
+                var newFull = Path.Combine(entry.Directory, entry.NewName);
+                _paths.Remove(oldFull);
+                _paths.Add(newFull);
+                var item = _items.FirstOrDefault(x =>
+                    string.Equals(x.Directory, entry.Directory, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(x.Name, entry.OldName, StringComparison.OrdinalIgnoreCase));
+                if (item != null)
                 {
-                    if (string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        // 仅大小写不同：先改同目录临时名，再改目标名
-                        MoveCaseOnly(oldFull, newFull, directory);
-                    }
-                    else
-                    {
-                        var targetExtended = BatchRenamePath.ToExtended(newFull);
-                        if (overwrite && File.Exists(targetExtended))
-                        {
-                            BatchRenameRecycle.RecycleFile(newFull);
-                            // 移入回收站成功即计入已覆盖；随后改名失败仍记该文件失败
-                            overwritten++;
-                        }
-                        File.Move(BatchRenamePath.ToExtended(oldFull), targetExtended);
-                    }
-                    _paths.Remove(oldFull);
-                    _paths.Add(newFull);
-                    item.Name = newName;
+                    item.Name = entry.NewName;
                     item.FullPath = newFull;
-                    item.LastNewName = newName;
-                    undoEntries.Add(new UndoEntry { Directory = directory, OldName = oldName, NewName = newName });
-                    ok++;
-                }
-                catch (Exception)
-                {
-                    // 单个文件失败不影响其余文件继续执行
-                    fail++;
+                    item.LastNewName = entry.NewName;
                 }
             }
-
             // 再次执行后旧记录作废：只保留本次成功改名的映射
-            _undo = undoEntries.Count > 0 ? undoEntries : null;
+            _undo = result.UndoEntries.Count > 0 ? result.UndoEntries : null;
             if (clearAfter)
             {
                 _items.Clear();
@@ -806,12 +756,12 @@ public partial class BatchRenameWindow : Window
         }
 
         RefreshView();
-        var message = $"执行完成：成功 {ok} 个，失败 {fail} 个";
-        if (overwritten > 0)
-            message += $"；已覆盖 {overwritten} 个（同名文件移入回收站）";
+        var message = $"执行完成：成功 {result.Succeeded} 个，失败 {result.Failed} 个";
+        if (result.Overwritten > 0)
+            message += $"；已覆盖 {result.Overwritten} 个（同名文件移入回收站）";
         if (clearAfter)
             message += "；已清空文件列表";
-        SetStatus(message, fail > 0 ? StatusKind.Error : StatusKind.Success);
+        SetStatus(message, result.Failed > 0 ? StatusKind.Error : StatusKind.Success);
     }
 
     private void OnUndo(object sender, RoutedEventArgs e)
@@ -819,54 +769,41 @@ public partial class BatchRenameWindow : Window
         if (_executing || _undo == null)
             return;
         var entries = _undo;
-        var ok = 0;
-        var fail = 0;
+        var result = new BatchRenameUndoResult();
 
         SetBusy(true);
         try
         {
-            foreach (var entry in entries)
+            result = BatchRenameExecutor.Undo(entries);
+            foreach (var entry in result.Reverted)
             {
-                var currentFull = Path.Combine(entry.Directory, entry.NewName);
+                // 列表中仍存在的对应项同步改回原名；列表已清空则保持为空
                 var targetFull = Path.Combine(entry.Directory, entry.OldName);
-                try
+                var item = _items.FirstOrDefault(x =>
+                    string.Equals(x.Directory, entry.Directory, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(x.Name, entry.NewName, StringComparison.OrdinalIgnoreCase));
+                if (item != null)
                 {
-                    if (string.Equals(entry.NewName, entry.OldName, StringComparison.OrdinalIgnoreCase))
-                        MoveCaseOnly(currentFull, targetFull, entry.Directory);
-                    else
-                        File.Move(BatchRenamePath.ToExtended(currentFull), BatchRenamePath.ToExtended(targetFull));
-                    // 列表中仍存在的对应项同步改回原名；列表已清空则保持为空
-                    var item = _items.FirstOrDefault(x =>
-                        string.Equals(x.Directory, entry.Directory, StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(x.Name, entry.NewName, StringComparison.OrdinalIgnoreCase));
-                    if (item != null)
-                    {
-                        _paths.Remove(item.FullPath);
-                        item.Name = entry.OldName;
-                        item.FullPath = targetFull;
-                        item.LastNewName = entry.OldName;
-                        _paths.Add(item.FullPath);
-                    }
-                    ok++;
-                }
-                catch (Exception)
-                {
-                    fail++;
+                    _paths.Remove(item.FullPath);
+                    item.Name = entry.OldName;
+                    item.FullPath = targetFull;
+                    item.LastNewName = entry.OldName;
+                    _paths.Add(item.FullPath);
                 }
             }
             // 撤销后记录作废，按钮禁用
             _undo = null;
-            }
+        }
         finally
         {
             SetBusy(false);
         }
 
         RefreshView();
-        if (fail == 0)
-            SetStatus($"已撤销上一批重命名（{ok} 个文件），名称恢复为原名", StatusKind.Success);
+        if (result.Failed == 0)
+            SetStatus($"已撤销上一批重命名（{result.Succeeded} 个文件），名称恢复为原名", StatusKind.Success);
         else
-            SetStatus($"已撤销：成功 {ok} 个，失败 {fail} 个", StatusKind.Error);
+            SetStatus($"已撤销：成功 {result.Succeeded} 个，失败 {result.Failed} 个", StatusKind.Error);
     }
 
     private void SetBusy(bool busy)
@@ -875,27 +812,6 @@ public partial class BatchRenameWindow : Window
         if (busy)
             ClosePresetPopup();
         UpdateInteraction();
-    }
-
-    // 仅大小写不同的改名：先改同目录临时名，再改目标名，两步完成
-    private static void MoveCaseOnly(string oldFull, string newFull, string directory)
-    {
-        var tempFull = Path.Combine(directory, "~br_" + Guid.NewGuid().ToString("N") + ".tmp");
-        while (File.Exists(BatchRenamePath.ToExtended(tempFull)))
-            tempFull = Path.Combine(directory, "~br_" + Guid.NewGuid().ToString("N") + ".tmp");
-        var oldExtended = BatchRenamePath.ToExtended(oldFull);
-        var tempExtended = BatchRenamePath.ToExtended(tempFull);
-        File.Move(oldExtended, tempExtended);
-        try
-        {
-            File.Move(tempExtended, BatchRenamePath.ToExtended(newFull));
-        }
-        catch
-        {
-            // 第二步失败时尽量恢复原名，避免留下临时名文件
-            try { File.Move(tempExtended, oldExtended); } catch { }
-            throw;
-        }
     }
 
     // ---------- 窗口级拖拽 ----------

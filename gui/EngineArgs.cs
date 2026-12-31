@@ -22,13 +22,11 @@ internal sealed class EngineArgsRequest
     public FormatConvertSettings Convert = new();
 }
 
-// 设置 → 引擎参数翻译：argv 顺序与校验规则集中在此，界面层只传快照并展示错误文案。
+// 设置 → 引擎参数翻译：argv 顺序集中在此；参数合法性由引擎判定，界面层只把引擎错误码翻译成提示文案。
 internal static class EngineArgs
 {
-    // 成功返回 true；失败返回 false 并把要提示给用户的文案写入 error
-    public static bool TryBuild(EngineArgsRequest req, List<string> args, out string error)
+    public static void Build(EngineArgsRequest req, List<string> args)
     {
-        error = null;
         args.Add("-i");
         args.Add(req.Input);
         if (!req.ConvertOnly)
@@ -51,33 +49,38 @@ internal static class EngineArgs
 
         if (req.ConvertOnly)
             AppendConvertArgs(req.Convert, args);
-        else if (!AppendUpscaleArgs(req, args, out error))
-            return false;
+        else
+            AppendUpscaleArgs(req, args);
         args.Add("-v"); // 逐文件明细（stderr）
-        return true;
     }
 
+    // 引擎参数错误码 → 界面提示文案；其余错误码返回 null（不预检，交给运行期报错）
+    public static string PrecheckMessage(EngineArgsRequest req, string errorCode)
+        => errorCode switch
+        {
+            "invalid_target_size" => req.ScaleMode == "height" ? "请输入有效的目标高度" : "请输入有效的目标宽度",
+            "unsupported_scale" => "请选择倍率",
+            _ => null,
+        };
+
     // 超分模式参数（模型、尺寸模式、降噪、降采样滤镜、输出格式与质量）
-    private static bool AppendUpscaleArgs(EngineArgsRequest req, List<string> args, out string error)
+    private static void AppendUpscaleArgs(EngineArgsRequest req, List<string> args)
     {
-        error = null;
+        // 尺寸模式原样交给引擎解析与判定：倍率未选中按空串传（引擎判为非法倍率）
         if (req.ScaleMode == "ratio")
         {
-            if (req.ScaleText == null) { error = "请选择倍率"; return false; }
             args.Add("-s");
-            args.Add(req.ScaleText);
+            args.Add(req.ScaleText ?? "");
         }
         else if (req.ScaleMode == "width")
         {
-            if (!int.TryParse(req.WidthText, out var w) || w <= 0) { error = "请输入有效的目标宽度"; return false; }
             args.Add("--width");
-            args.Add(w.ToString());
+            args.Add(req.WidthText ?? "");
         }
         else
         {
-            if (!int.TryParse(req.HeightText, out var h) || h <= 0) { error = "请输入有效的目标高度"; return false; }
             args.Add("--height");
-            args.Add(h.ToString());
+            args.Add(req.HeightText ?? "");
         }
 
         // 降噪：自动 → auto；无 → none；低/中/高 → low/mid/high
@@ -101,7 +104,6 @@ internal static class EngineArgs
             args.Add("-q");
             args.Add(req.Quality.ToString());
         }
-        return true;
     }
 
     // 只转换不超分模式参数：目标格式与对应编码设置；不传模型、尺寸模式与降噪
