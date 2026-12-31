@@ -13,37 +13,6 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Height" Value="26"/>
         </Style>
-        <!-- 蓝色主按钮（开始重命名） -->
-        <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="#2D6CDF"/>
-            <Setter Property="BorderBrush" Value="#2459B8"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="12,0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2459B8"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#1F4E9F"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Background" Value="#B9CBEA"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#A9BBD8"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
         <!-- 无外框文字按钮（序号页「添加到 →」） -->
         <Style x:Key="LinkButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
@@ -152,7 +121,7 @@
 
             <!-- 第一行：最左「开始重命名」，其右「撤销」 -->
             <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="10,0,10,8">
-                <Button x:Name="ExecuteButton" Content="开始重命名" Style="{StaticResource PrimaryButton}"
+                <Button x:Name="ExecuteButton" Content="开始重命名"
                         MinWidth="112" Height="28" IsEnabled="False" Click="OnExecute"/>
                 <Button x:Name="UndoButton" Content="撤销" Width="68" Height="28" Margin="8,0,0,0"
                         IsEnabled="False" Click="OnUndo"/>
@@ -301,9 +270,8 @@
                                         </Border>
                                     </Grid>
                                 </Border>
+                            <CheckBox x:Name="SeqPadCheck" Content="不足位补齐" VerticalAlignment="Center" Margin="16,0,0,0" Click="OnRuleChanged"/>
                             </StackPanel>
-                            <CheckBox x:Name="SeqPadCheck" Content="不足位补齐" VerticalAlignment="Center"
-                                      MinHeight="28" Margin="0,4,0,0" Click="OnRuleChanged"/>
                         </StackPanel>
 
                         <!-- 添加页 -->
@@ -374,9 +342,7 @@
                                     </Grid>
                                 </Border>
                                 <TextBlock Text="个字符起，共删除" VerticalAlignment="Center"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" MinHeight="28" Margin="0,4,0,0">
-                                <Border Style="{StaticResource SpinBox}" Width="64" Margin="0,0,6,0">
+                                <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
