@@ -12,7 +12,9 @@
 #include <vector>
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <clocale>
+#include <cwctype>
 #include <exception>
 #include <filesystem>
 
@@ -313,10 +315,11 @@ static void emit_file_event(const char* kind, const path_t& input, const path_t&
                     json_escape(iu_to_utf8(output)) + "\"}");
 }
 
-static void emit_file_failed_event(const char* code, const path_t& path)
+// 单文件失败：path 为该失败对应的输入或产物路径，message 为命令行会输出的原始错误文本
+static void emit_file_failed_event(const char* code, const path_t& path, const std::string& message)
 {
     emit_event_json(std::string("{\"kind\":\"file_failed\",\"code\":\"") + code + "\",\"path\":\"" +
-                    json_escape(iu_to_utf8(path)) + "\"}");
+                    json_escape(iu_to_utf8(path)) + "\",\"message\":\"" + json_escape(message) + "\"}");
 }
 
 static void emit_task_done_event()
@@ -1522,7 +1525,7 @@ struct FilePipeline
     void fail(bool inference_failure, const char* code, const char* msg, const path_t& path)
     {
         if (event_mode())
-            emit_file_failed_event(code, path);
+            emit_file_failed_event(code, path, std::string(msg) + ": " + iu_to_utf8(path));
         else
             log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
         if (inference_failure)
@@ -2182,6 +2185,41 @@ struct CliParse
     CliArgs args;
 };
 
+// 目标尺寸严格整数解析（--width / --height）：允许首尾空白与可选正负号，只接受十进制数字，
+// 超出 int 范围视为非法；非法返回 0，由后续「目标尺寸必须 > 0」统一报 invalid_target_size
+static int parse_target_size(const wchar_t* s)
+{
+    if (!s)
+        return 0;
+    while (*s && std::iswspace((wint_t)*s))
+        ++s;
+    bool neg = false;
+    if (*s == L'+' || *s == L'-')
+    {
+        neg = (*s == L'-');
+        ++s;
+    }
+    if (*s < L'0' || *s > L'9')
+        return 0;
+    long long v = 0;
+    while (*s >= L'0' && *s <= L'9')
+    {
+        v = v * 10 + (*s - L'0');
+        if (v > (long long)INT_MAX + 1)
+            return 0;
+        ++s;
+    }
+    while (*s && std::iswspace((wint_t)*s))
+        ++s;
+    if (*s != L'\0')
+        return 0;
+    if (neg)
+        v = -v;
+    if (v < INT_MIN || v > INT_MAX)
+        return 0;
+    return (int)v;
+}
+
 static CliParse parse_cli(int argc, const wchar_t* const* argv)
 {
     CliParse r;
@@ -2204,13 +2242,13 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
         }
         else if (wcscmp(a, L"--width") == 0 && i + 1 < argc)
         {
-            args.target_value = iu_wtoi(argv[++i]);
+            args.target_value = parse_target_size(argv[++i]);
             args.width_given = true;
             args.target_is_width = true;
         }
         else if (wcscmp(a, L"--height") == 0 && i + 1 < argc)
         {
-            args.target_value = iu_wtoi(argv[++i]);
+            args.target_value = parse_target_size(argv[++i]);
             args.height_given = true;
             args.target_is_width = false;
         }

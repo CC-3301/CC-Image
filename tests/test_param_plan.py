@@ -281,6 +281,40 @@ def test_gui_precheck_error_codes(tail, expected_code, models_dir):
 
 
 @needs_dll
+@pytest.mark.parametrize("tail", [
+    ["--width", "12.5"],
+    ["--height", "12.5"],
+    ["--width", "1,000"],
+    ["--width", "12abc"],
+    ["--width", "1e2"],
+    ["--height", "0x10"],
+    ["--width", "1 2"],
+    ["--height", "   "],
+    ["--width", "2147483648"],
+    ["--height", "99999999999999999999"],
+])
+def test_target_size_rejects_non_integer_text(tail, models_dir):
+    """目标宽高只接受整数文本：非数字后缀、小数、千分位、进制前缀与越界值都判非法"""
+    args = ["-i", "in.png", "-m", "full", "--models-dir", models_dir] + tail
+    err, _ = err_text(args)
+    assert err == "invalid target size (must be > 0)\n"
+    assert err_code(args) == "invalid_target_size"
+
+
+@needs_dll
+@pytest.mark.parametrize("tail, expected", [
+    (["--width", "128"], 128),
+    (["--width", " 128 "], 128),
+    (["--height", "+64"], 64),
+    (["--height", "2147483647"], 2147483647),
+])
+def test_target_size_accepts_integer_text(tail, expected, models_dir):
+    """整数文本允许首尾空白与正负号，接受旧界面 int.TryParse 认可的全部输入"""
+    p = ok_plan(["-i", "in.png", "-m", "full", "--models-dir", models_dir] + tail)
+    assert (p["target_mode"], p["target_value"]) == (True, expected)
+
+
+@needs_dll
 def test_last_value_wins(models_dir):
     p = ok_plan(["-i", "in.png", "-m", "full", "--models-dir", models_dir,
                  "-f", "same", "-f", "png", "--suffix", "folder", "--no-rename", "--denoise", "high", "--denoise", "none"])

@@ -12,6 +12,7 @@ public sealed class EngineEvent
     public string Input = "";
     public string Output = "";
     public string Path = "";
+    public string Message = "";
 
     // 事件行与模型清单行共用的反序列化选项：JSON 字段名小写，大小写不敏感
     public static readonly JsonSerializerOptions JsonOptions = new() { IncludeFields = true, PropertyNameCaseInsensitive = true };

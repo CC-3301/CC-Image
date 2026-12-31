@@ -23,7 +23,8 @@ typedef void (*iu_line_cb)(const char* line_utf8, void* user);
 //   "progress"      done/total（已完成文件数 / 总文件数）
 //   "file_done"     input/output（单文件完成）
 //   "file_skipped"  input/output（输出已存在且 --on-exist skip）
-//   "file_failed"   code/path（单文件失败；path 为该失败对应的输入或产物路径）
+//   "file_failed"   code/path/message（单文件失败；path 为该失败对应的输入或产物路径，
+//                   message 为原始错误文本 "<原因>: <path>"，与命令行 stderr 的失败行一致）
 //   "task_done"     无附加字段（整次任务成功收尾）
 //   "error"         code/exit_code（任务级错误：参数、计划、IO、异常）
 // code 为稳定错误码（snake_case 字符串，只增不改）：
