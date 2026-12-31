@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Media;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -1005,6 +1006,11 @@ public partial class BatchRenameWindow : Window
         if (clearAfter)
             message += "；已清空文件列表";
         SetStatus(message, result.Failed > 0 ? StatusKind.Error : StatusKind.Success);
+        // 执行完成提示音：全部成功播成功提示音，有失败播警示音
+        if (result.Failed == 0)
+            SystemSounds.Asterisk.Play();
+        else
+            SystemSounds.Exclamation.Play();
     }
 
     private void OnUndo(object sender, RoutedEventArgs e)
