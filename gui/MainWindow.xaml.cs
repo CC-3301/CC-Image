@@ -516,6 +516,16 @@ public partial class MainWindow : Window
         _dropOverlayGuard.Stop();
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorPoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out CursorPoint pt);
+
     private void OnDropOverlayGuardTick(object sender, EventArgs e)
     {
         if (!IsVisible || WindowState == WindowState.Minimized)
@@ -523,8 +533,12 @@ public partial class MainWindow : Window
             HideDropOverlay();
             return;
         }
-        var pos = Mouse.GetPosition(this);
-        if (pos.X < 0 || pos.Y < 0 || pos.X > ActualWidth || pos.Y > ActualHeight)
+        // OLE 拖拽期间 WPF 的 Mouse.GetPosition 不随光标更新，改读系统光标屏幕坐标，避免误判离开而闪烁
+        if (!GetCursorPos(out var cursor))
+            return;
+        var topLeft = PointToScreen(new Point(0, 0));
+        var bottomRight = PointToScreen(new Point(ActualWidth, ActualHeight));
+        if (cursor.X < topLeft.X || cursor.Y < topLeft.Y || cursor.X > bottomRight.X || cursor.Y > bottomRight.Y)
             HideDropOverlay();
     }
 
