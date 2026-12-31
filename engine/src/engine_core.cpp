@@ -51,6 +51,9 @@ static iu_line_cb g_out_cb;
 static iu_line_cb g_err_cb;
 static void* g_user;
 
+// 结构化事件回调（iu_run_events / iu_plan_run 传入）；非空即事件模式：由事件承载的结果行不再走行回调
+static iu_event_cb g_event_cb;
+
 // 取消处理：协作式取消标志。任意线程可置位（iu_request_cancel），iu_run 入口复位
 static std::atomic<bool> g_cancel_requested(false);
 
@@ -279,6 +282,52 @@ static std::string json_escape(const std::string& s)
         }
     }
     return out;
+}
+
+// ---- 结构化事件（事件模式下由事件承载结果行；kind、字段与错误码见 engine_api.h） ----
+static bool event_mode()
+{
+    return g_event_cb != 0;
+}
+
+static void emit_event_json(const std::string& json)
+{
+    if (!g_event_cb)
+        return;
+    std::string line = json;
+    line += '\n';
+    g_event_cb(line.c_str(), g_user);
+}
+
+static void emit_progress_event(int done, int total)
+{
+    emit_event_json("{\"kind\":\"progress\",\"done\":" + std::to_string(done) +
+                    ",\"total\":" + std::to_string(total) + "}");
+}
+
+// 逐文件结果：kind 为 file_done 或 file_skipped
+static void emit_file_event(const char* kind, const path_t& input, const path_t& output)
+{
+    emit_event_json(std::string("{\"kind\":\"") + kind + "\",\"input\":\"" +
+                    json_escape(iu_to_utf8(input)) + "\",\"output\":\"" +
+                    json_escape(iu_to_utf8(output)) + "\"}");
+}
+
+static void emit_file_failed_event(const char* code, const path_t& path)
+{
+    emit_event_json(std::string("{\"kind\":\"file_failed\",\"code\":\"") + code + "\",\"path\":\"" +
+                    json_escape(iu_to_utf8(path)) + "\"}");
+}
+
+static void emit_task_done_event()
+{
+    emit_event_json("{\"kind\":\"task_done\"}");
+}
+
+static void emit_error_event(const char* code, int exit_code)
+{
+    emit_event_json(std::string("{\"kind\":\"error\",\"code\":\"") + (code ? code : "") +
+                    "\",\"exit_code\":" + std::to_string(exit_code) + "}");
 }
 
 // 可用降噪档位（升序，0=无 1=低 2=中 3=高）：只列清单声明且引擎校验接受的档位
@@ -1194,8 +1243,11 @@ struct ProductCommitter
         }
 
         report.overwrote_input = path_equal_ci(report.outpath, inpath);
-        // 逐文件成功行输出到 stdout（GUI 解析 " done" 后缀显示 ✔；UTF-8）
-        log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+        // 逐文件完成：事件模式经事件回调，命令行模式输出行协议行（UTF-8）
+        if (event_mode())
+            emit_file_event("file_done", inpath, report.outpath);
+        else
+            log_out("%s -> %s done\n", iu_to_utf8(inpath).c_str(), iu_to_utf8(report.outpath).c_str());
         return report;
     }
 
@@ -1460,12 +1512,19 @@ struct FilePipeline
     void advance_progress()
     {
         done++;
-        log_out("progress %d/%d\n", done, total);
+        if (event_mode())
+            emit_progress_event(done, total);
+        else
+            log_out("progress %d/%d\n", done, total);
     }
 
-    void fail(bool inference_failure, const char* msg, const path_t& path)
+    // 单文件失败：code 为稳定错误码；msg 为命令行与 stderr 的人读文案
+    void fail(bool inference_failure, const char* code, const char* msg, const path_t& path)
     {
-        log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
+        if (event_mode())
+            emit_file_failed_event(code, path);
+        else
+            log_err("%s: %s\n", msg, iu_to_utf8(path).c_str());
         if (inference_failure)
             infer_failures++;
         else
@@ -1481,7 +1540,7 @@ struct FilePipeline
         FILE* fp = iu_fopen(*w.inpath, "rb");
         if (!fp)
         {
-            fail(false, "cannot open input", *w.inpath);
+            fail(false, "input_open_failed", "cannot open input", *w.inpath);
             return false;
         }
 
@@ -1494,14 +1553,14 @@ struct FilePipeline
         if (!filedata)
         {
             fclose(fp);
-            fail(false, "cannot read input", *w.inpath);
+            fail(false, "input_read_failed", "cannot read input", *w.inpath);
             return false;
         }
         size_t rd = fread(filedata, 1, length, fp);
         fclose(fp);
         if (rd != (size_t)length)
         {
-            fail(false, "cannot read input", *w.inpath);
+            fail(false, "input_read_failed", "cannot read input", *w.inpath);
             free(filedata);
             return false;
         }
@@ -1518,7 +1577,7 @@ struct FilePipeline
         free(filedata);
         if (!w.decoded.pixels)
         {
-            fail(false, "decode image failed", *w.inpath);
+            fail(false, "decode_failed", "decode image failed", *w.inpath);
             return false;
         }
 
@@ -1579,7 +1638,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels);
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             free(w.decoded.pixels);
@@ -1593,7 +1652,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels);
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             free(w.decoded.pixels);
@@ -1607,7 +1666,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels);
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             free(w.decoded.pixels);
@@ -1631,7 +1690,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels); // OOM 路径同样要释放已解码缓冲
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             for (int k = 0; k < w.decoded.w * w.decoded.h; k++)
@@ -1648,7 +1707,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels); // 助手失败时不接管入参，调用方负责释放
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             w.decoded.pixels = rgb;
@@ -1662,7 +1721,7 @@ struct FilePipeline
             {
                 free(w.decoded.pixels); // 同上
                 w.decoded.pixels = 0;
-                fail(false, "out of memory", *w.inpath);
+                fail(false, "out_of_memory", "out of memory", *w.inpath);
                 return false;
             }
             w.decoded.pixels = rgb;
@@ -1735,12 +1794,12 @@ struct FilePipeline
             const ProductCollision collision = check_product_collision(key, (size_t)i, input_index, written);
             if (collision == ProductCollision::AnotherInput)
             {
-                fail(false, "output path is another input file", w.outpath);
+                fail(false, "output_path_is_input", "output path is another input file", w.outpath);
                 return false;
             }
             if (collision == ProductCollision::AlreadyWritten)
             {
-                fail(false, "output path already written by another input", w.outpath);
+                fail(false, "output_path_already_written", "output path already written by another input", w.outpath);
                 return false;
             }
             written[key] = (size_t)i;
@@ -1763,13 +1822,13 @@ struct FilePipeline
                 if (!resolve_model_files(models_dir, mi, s, w.file_denoise, cur_param, cur_bin, cur_prepad))
                 {
                     log_err("model %s has no denoise level %d\n", mi.id.c_str(), w.file_denoise);
-                    fail(true, "model load failed", *w.inpath);
+                    fail(true, "model_load_failed", "model load failed", *w.inpath);
                     return false;
                 }
                 if (engine->load_files(cur_param, cur_bin) != 0)
                 {
                     log_err("model files: %s\n", iu_to_utf8(cur_param).c_str());
-                    fail(true, "model load failed", *w.inpath);
+                    fail(true, "model_load_failed", "model load failed", *w.inpath);
                     return false;
                 }
                 loaded_scale = s;
@@ -1792,7 +1851,7 @@ struct FilePipeline
             {
                 // 各引擎实现内部仍以 return 0 为主（extract 失败不上报），
                 // 这里补一道出口校验：推理没产出就按失败计，避免静默写出坏图
-                fail(true, "inference failed", *w.inpath);
+                fail(true, "inference_failed", "inference failed", *w.inpath);
                 return false;
             }
             // 检查点：每轮推理结束后、编码写盘前
@@ -1842,7 +1901,7 @@ struct FilePipeline
         }
         if (!resize_rgb(cur, w.outimage, exact_w, exact_h, 3, opt.down_filter))
         {
-            fail(false, "resize failed", *w.inpath);
+            fail(false, "resize_failed", "resize failed", *w.inpath);
             return StageResult::Failed;
         }
         return StageResult::Ok;
@@ -1871,7 +1930,7 @@ struct FilePipeline
         ncnn::Mat inimage(w.decoded.w, w.decoded.h, (void*)w.decoded.pixels, (size_t)3, 3);
         if (!resize_rgb(inimage, w.outimage, exact_w, exact_h, 3, opt.down_filter))
         {
-            fail(false, "resize failed", *w.inpath);
+            fail(false, "resize_failed", "resize failed", *w.inpath);
             free(w.decoded.pixels);
             w.decoded.pixels = 0;
             return StageResult::Failed;
@@ -1918,7 +1977,7 @@ struct FilePipeline
             }
             else if (!resize_rgb(alpha_native, alpha_out, w.outimage.w, w.outimage.h, 1, opt.down_filter))
             {
-                fail(false, "resize failed", *w.inpath);
+                fail(false, "resize_failed", "resize failed", *w.inpath);
                 return StageResult::Failed;
             }
         }
@@ -1928,7 +1987,7 @@ struct FilePipeline
             ncnn::Mat alpha_in(w.decoded.w, w.decoded.h, (void*)w.alpha_src.data(), (size_t)1, 1);
             if (!resize_rgb(alpha_in, alpha_out, w.outimage.w, w.outimage.h, 1, opt.down_filter))
             {
-                fail(false, "resize failed", *w.inpath);
+                fail(false, "resize_failed", "resize failed", *w.inpath);
                 return StageResult::Failed;
             }
         }
@@ -1966,14 +2025,19 @@ struct FilePipeline
         if (report.outcome == ProductCommitter::Outcome::Skipped)
         {
             ++skipped;
-            log_out("%s -> %s skipped (exists)\n",
-                iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(report.outpath).c_str());
+            if (event_mode())
+                emit_file_event("file_skipped", *w.inpath, report.outpath);
+            else
+                log_out("%s -> %s skipped (exists)\n",
+                    iu_to_utf8(*w.inpath).c_str(), iu_to_utf8(report.outpath).c_str());
             advance_progress();
             return StageResult::Ok;
         }
         if (report.outcome != ProductCommitter::Outcome::Ok)
         {
-            fail(false, report.error_msg, w.outpath);
+            const char* code = report.outcome == ProductCommitter::Outcome::EncodeFailed
+                ? "encode_failed" : "output_write_failed";
+            fail(false, code, report.error_msg, w.outpath);
             return StageResult::Failed;
         }
         if (report.delete_input_failed)
@@ -2008,7 +2072,10 @@ struct FilePipeline
                 return EXIT_CANCELLED;
         }
 
-        log_out("done\n");
+        if (event_mode())
+            emit_task_done_event();
+        else
+            log_out("done\n");
 
         // 覆盖不可撤销，按四态口径在输出日志最末尾提示（只在确实原地覆盖时出现）
         if (!overwrote_input.empty())
@@ -2077,33 +2144,43 @@ struct CliArgs
     bool target_mode = false; // 目标尺寸模式（--width/--height 且非转换模式）
 };
 
+// 校验错误收集：错误行逐条按原顺序保存（每条对应一次日志回调），code 取首条错误的稳定错误码
+struct ValidationErrors
+{
+    std::vector<std::string> lines; // 已格式化、含结尾换行的错误行
+    std::string code;               // 首条错误的稳定错误码（见 engine_api.h）
+
+    // err_code 为空串表示该行是上一条错误的续行，不设置错误码
+    void add(const char* err_code, const char* fmt, ...)
+    {
+        if (err_code && err_code[0] && code.empty())
+            code = err_code;
+        va_list ap;
+        va_start(ap, fmt);
+        va_list ap2;
+        va_copy(ap2, ap);
+        const int n = vsnprintf(NULL, 0, fmt, ap2);
+        va_end(ap2);
+        if (n > 0)
+        {
+            std::string s((size_t)n, '\0');
+            vsnprintf(&s[0], (size_t)n + 1, fmt, ap);
+            lines.push_back(s);
+        }
+        va_end(ap);
+    }
+};
+
 // 解析与前置校验的结果：错误逐条按原顺序收集（每条对应一次日志回调），由调用方原样输出
 struct CliParse
 {
-    bool has_args = false;              // 解析与前置校验全部通过
-    int exit_code = EXIT_OK;            // has_args=false 时的退出码
-    bool usage_only = false;            // -h：只打印用法并返回 EXIT_OK
-    bool print_usage = false;           // 报错后是否附打印用法
-    std::vector<std::string> err_lines; // 已格式化、含结尾换行的错误行
+    bool has_args = false;   // 解析与前置校验全部通过
+    int exit_code = EXIT_OK; // has_args=false 时的退出码
+    bool usage_only = false; // -h：只打印用法并返回 EXIT_OK
+    bool print_usage = false; // 报错后是否附打印用法
+    ValidationErrors errors;
     CliArgs args;
 };
-
-static void push_err(std::vector<std::string>& lines, const char* fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    va_list ap2;
-    va_copy(ap2, ap);
-    const int n = vsnprintf(NULL, 0, fmt, ap2);
-    va_end(ap2);
-    if (n > 0)
-    {
-        std::string s((size_t)n, '\0');
-        vsnprintf(&s[0], (size_t)n + 1, fmt, ap);
-        lines.push_back(s);
-    }
-    va_end(ap);
-}
 
 static CliParse parse_cli(int argc, const wchar_t* const* argv)
 {
@@ -2147,7 +2224,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
             else if (d == L"auto") args.denoise_auto = true;
             else
             {
-                push_err(r.err_lines, "invalid --denoise level (auto/none/low/mid/high)\n");
+                r.errors.add("invalid_denoise", "invalid --denoise level (auto/none/low/mid/high)\n");
                 r.exit_code = EXIT_PARAM;
                 return r;
             }
@@ -2166,7 +2243,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
             }
             if (found < 0)
             {
-                push_err(r.err_lines, "invalid --down-filter (lanczos/catmullrom/bicubic/box)\n");
+                r.errors.add("invalid_down_filter", "invalid --down-filter (lanczos/catmullrom/bicubic/box)\n");
                 r.exit_code = EXIT_PARAM;
                 return r;
             }
@@ -2215,7 +2292,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
             else if (m == L"none") args.suffix = SUFFIX_NONE;
             else
             {
-                push_err(r.err_lines, "invalid --suffix value (both/folder/file/none)\n");
+                r.errors.add("invalid_suffix", "invalid --suffix value (both/folder/file/none)\n");
                 r.exit_code = EXIT_PARAM;
                 return r;
             }
@@ -2244,7 +2321,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
             else if (s == L"420") args.jpg_subsampling = 2;
             else
             {
-                push_err(r.err_lines, "invalid --subsampling value (444/422/420)\n");
+                r.errors.add("invalid_subsampling", "invalid --subsampling value (444/422/420)\n");
                 r.exit_code = EXIT_PARAM;
                 return r;
             }
@@ -2256,7 +2333,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
             else if (m == L"white") args.png_keep_alpha = false;
             else
             {
-                push_err(r.err_lines, "invalid --png-alpha value (keep/white)\n");
+                r.errors.add("invalid_png_alpha", "invalid --png-alpha value (keep/white)\n");
                 r.exit_code = EXIT_PARAM;
                 return r;
             }
@@ -2273,7 +2350,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
             else if (m == L"rename") args.on_exist = ON_EXIST_RENAME;
             else
             {
-                push_err(r.err_lines, "invalid --on-exist value (skip/replace/rename)\n");
+                r.errors.add("invalid_on_exist", "invalid --on-exist value (skip/replace/rename)\n");
                 r.exit_code = EXIT_PARAM;
                 return r;
             }
@@ -2290,7 +2367,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
         }
         else
         {
-            push_err(r.err_lines, "unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
+            r.errors.add("unknown_argument", "unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
             r.print_usage = true;
             r.exit_code = EXIT_PARAM;
             return r;
@@ -2299,7 +2376,7 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
 
     if (args.inputpath.empty())
     {
-        push_err(r.err_lines, "missing -i input path\n");
+        r.errors.add("missing_input", "missing -i input path\n");
         r.print_usage = true;
         r.exit_code = EXIT_PARAM;
         return r;
@@ -2310,13 +2387,13 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
         int modes = (args.width_given ? 1 : 0) + (args.height_given ? 1 : 0) + (args.scale_given ? 1 : 0);
         if (modes > 1)
         {
-            push_err(r.err_lines, "-s, --width and --height are mutually exclusive\n");
+            r.errors.add("size_mode_conflict", "-s, --width and --height are mutually exclusive\n");
             r.exit_code = EXIT_PARAM;
             return r;
         }
         if ((args.width_given || args.height_given) && args.target_value <= 0)
         {
-            push_err(r.err_lines, "invalid target size (must be > 0)\n");
+            r.errors.add("invalid_target_size", "invalid target size (must be > 0)\n");
             r.exit_code = EXIT_PARAM;
             return r;
         }
@@ -2330,27 +2407,27 @@ static CliParse parse_cli(int argc, const wchar_t* const* argv)
     if (wcscmp(args.format.c_str(), L"jpg") != 0 && wcscmp(args.format.c_str(), L"png") != 0 &&
         wcscmp(args.format.c_str(), L"webp") != 0)
     {
-        push_err(r.err_lines, "invalid format argument (jpg/png/webp/same)\n");
+        r.errors.add("invalid_format", "invalid format argument (jpg/png/webp/same)\n");
         r.exit_code = EXIT_PARAM;
         return r;
     }
     if (args.convert_only && args.format_same)
     {
-        push_err(r.err_lines, "--convert-only requires -f jpg/png/webp\n");
+        r.errors.add("convert_requires_format", "--convert-only requires -f jpg/png/webp\n");
         r.exit_code = EXIT_PARAM;
         return r;
     }
 
     if (args.quality < 0 || args.quality > 100)
     {
-        push_err(r.err_lines, "invalid quality argument (0-100)\n");
+        r.errors.add("invalid_quality", "invalid quality argument (0-100)\n");
         r.exit_code = EXIT_PARAM;
         return r;
     }
 
     if (args.tilesize_arg != 0 && args.tilesize_arg < 32)
     {
-        push_err(r.err_lines, "invalid tilesize argument (>=32 or 0=auto)\n");
+        r.errors.add("invalid_tilesize", "invalid tilesize argument (>=32 or 0=auto)\n");
         r.exit_code = EXIT_PARAM;
         return r;
     }
@@ -2378,7 +2455,7 @@ struct PlanOutcome
 {
     bool ok = false;
     int exit_code = EXIT_PARAM;
-    std::vector<std::string> err_lines;
+    ValidationErrors errors;
     RunPlan plan;
 };
 
@@ -2404,7 +2481,7 @@ static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& m
         }
         if (r.plan.model_index < 0)
         {
-            push_err(r.err_lines, "unknown model id: %s\n", iu_to_utf8(args.model_id).c_str());
+            r.errors.add("unknown_model", "unknown model id: %s\n", iu_to_utf8(args.model_id).c_str());
             r.exit_code = EXIT_PARAM;
             return r;
         }
@@ -2418,8 +2495,9 @@ static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& m
         // 只有 无/高）会在运行期落到不存在的档位，故 AUTO 要求 无/低/中/高 四档齐备
         if (!denoise_auto_eligible(*mi))
         {
-            push_err(r.err_lines, "model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n",
-                     mi->id.c_str());
+            r.errors.add("denoise_auto_requires_full_ladder",
+                         "model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n",
+                         mi->id.c_str());
             r.exit_code = EXIT_PARAM;
             return r;
         }
@@ -2427,13 +2505,13 @@ static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& m
     }
     if (!convert_only && !no_model && mi->denoise.find(denoise_level) == mi->denoise.end())
     {
-        push_err(r.err_lines, "model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
+        r.errors.add("denoise_unsupported", "model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
         r.exit_code = EXIT_PARAM;
         return r;
     }
     if (no_model && (args.denoise_auto || denoise_level != 0))
     {
-        push_err(r.err_lines, "no-model mode only supports --denoise none\n");
+        r.errors.add("no_model_requires_denoise_none", "no-model mode only supports --denoise none\n");
         r.exit_code = EXIT_PARAM;
         return r;
     }
@@ -2472,17 +2550,18 @@ static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& m
         }
         if (!ok)
         {
-            push_err(r.err_lines, "unsupported scale %g for model %s (native:", args.scale_arg, mi->id.c_str());
+            r.errors.add("unsupported_scale", "unsupported scale %g for model %s (native:",
+                         args.scale_arg, mi->id.c_str());
             for (int s : mi->scales)
-                push_err(r.err_lines, " %dx", s);
-            push_err(r.err_lines, ")\n");
+                r.errors.add("", " %dx", s);
+            r.errors.add("", ")\n");
             r.exit_code = EXIT_PARAM;
             return r;
         }
     }
     if (no_model && !args.target_mode && !(args.scale_arg > 0))
     {
-        push_err(r.err_lines, "invalid scale for -m none: %g\n", args.scale_arg);
+        r.errors.add("invalid_scale_no_model", "invalid scale for -m none: %g\n", args.scale_arg);
         r.exit_code = EXIT_PARAM;
         return r;
     }
@@ -2532,7 +2611,7 @@ struct PlanPrep
     bool usage_only = false;
     bool print_usage = false;
     int exit_code = EXIT_OK;
-    std::vector<std::string> err_lines;
+    ValidationErrors errors;
     RunPlan plan;
     std::vector<ModelInfo> models;
     ModelInfo dummy;
@@ -2559,7 +2638,7 @@ static PlanPrep prepare_plan(int argc, const wchar_t* const* argv)
     {
         r.exit_code = parsed.exit_code;
         r.print_usage = parsed.print_usage;
-        r.err_lines = parsed.err_lines;
+        r.errors = parsed.errors;
         return r;
     }
     const CliArgs& args = parsed.args;
@@ -2572,7 +2651,8 @@ static PlanPrep prepare_plan(int argc, const wchar_t* const* argv)
         path_t resolved = args.models_dir;
         if (!load_models(args.models_dir, args.models_dir_given, r.models, resolved))
         {
-            push_err(r.err_lines, "cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
+            r.errors.add("models_manifest_unreadable",
+                         "cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
             r.exit_code = EXIT_PARAM;
             return r;
         }
@@ -2587,7 +2667,7 @@ static PlanPrep prepare_plan(int argc, const wchar_t* const* argv)
     if (!outcome.ok)
     {
         r.exit_code = outcome.exit_code;
-        r.err_lines = outcome.err_lines;
+        r.errors = outcome.errors;
         return r;
     }
     r.plan = outcome.plan;
@@ -2597,7 +2677,7 @@ static PlanPrep prepare_plan(int argc, const wchar_t* const* argv)
 
 static void emit_plan_errors(const PlanPrep& prep)
 {
-    for (const std::string& line : prep.err_lines)
+    for (const std::string& line : prep.errors.lines)
         log_err("%s", line.c_str());
 }
 
@@ -2707,6 +2787,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     }
     if (!prep.has_plan)
     {
+        emit_error_event(prep.errors.code.c_str(), prep.exit_code);
         emit_plan_errors(prep);
         if (prep.print_usage)
             print_usage();
@@ -2788,6 +2869,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         if (found.empty())
         {
             log_err("no matching image files (jpg/jpeg/png/webp) in: %s\n", iu_to_utf8(inputpath).c_str());
+            emit_error_event("no_input_images", EXIT_PARAM);
             return EXIT_PARAM;
         }
 
@@ -2881,6 +2963,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                             iu_to_utf8(input_files[i]).c_str(), iu_to_utf8(input_files[other]).c_str());
                     log_err("(with --suffix none/file the output keeps the original name, so same-name files of\n"
                             " different extensions in one directory collide; use --suffix both/folder or split them)\n");
+                    emit_error_event("output_would_overwrite_input", EXIT_PARAM);
                     return EXIT_PARAM;
                 }
                 if (collision == ProductCollision::AlreadyWritten)
@@ -2891,6 +2974,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
                             iu_to_utf8(plan.outpath).c_str());
                     log_err("(two inputs with the same name but different extensions write to one output;\n"
                             " use \"-f same\" to keep each input's own format, or split them)\n");
+                    emit_error_event("outputs_collide", EXIT_PARAM);
                     return EXIT_PARAM;
                 }
                 by_product[key] = i;
@@ -2903,6 +2987,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             if (ec)
             {
                 log_err("cannot create output directory: %s (%s)\n", iu_to_utf8(iu_fs_path_w(out_dir_path)).c_str(), ec.message().c_str());
+                emit_error_event("output_dir_create_failed", EXIT_IO);
                 return EXIT_IO;
             }
             for (auto& pair : found)
@@ -2914,11 +2999,13 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         if (!ext_is_image(get_file_extension(inputpath)))
         {
             log_err("unsupported input file type: %s (jpg/jpeg/png/webp)\n", iu_to_utf8(inputpath).c_str());
+            emit_error_event("input_type_unsupported", EXIT_PARAM);
             return EXIT_PARAM;
         }
         if (!filepath_is_readable(inputpath))
         {
             log_err("input file not readable: %s\n", iu_to_utf8(inputpath).c_str());
+            emit_error_event("input_not_readable", EXIT_IO);
             return EXIT_IO;
         }
         input_files.push_back(inputpath);
@@ -2945,6 +3032,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     if (gpuid != -1 && (gpuid < 0 || gpuid >= gpu_count))
     {
         log_err("invalid gpu device (available: %d)\n", gpu_count);
+        emit_error_event("invalid_gpu_device", EXIT_PARAM);
         ncnn::destroy_gpu_instance();
         return EXIT_PARAM;
     }
@@ -3047,14 +3135,17 @@ IU_API void iu_request_cancel(void)
     g_cancel_requested.store(true, std::memory_order_relaxed);
 }
 
-IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+// 任务执行面公共实现：事件回调为空即命令行行协议模式；非空即事件模式
+static int run_with_callbacks(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
+                              iu_event_cb event_cb, void* user)
 {
     g_cancel_requested.store(false, std::memory_order_relaxed);
     g_out_cb = out_cb;
     g_err_cb = err_cb;
     g_user = user;
+    g_event_cb = event_cb;
     // 模型实现（waifu2x / realcugan / realesrgan）的输出也走宿主回调，不再直写 stderr；
-    // 每次 iu_run 都重设，避免悬空回调
+    // 每次调用都重设，避免悬空回调
     iu_set_log_sink(g_err_cb, g_user);
 
     // 异常不得逃出导出面：std::filesystem 在权限拒绝 / 内存不足时会抛异常，
@@ -3066,27 +3157,43 @@ IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_li
     catch (const std::filesystem::filesystem_error& e)
     {
         log_err("filesystem error: %s\n", e.what());
+        emit_error_event("filesystem_error", EXIT_IO);
         return EXIT_IO;
     }
     catch (const std::exception& e)
     {
         log_err("internal error: %s\n", e.what());
+        emit_error_event("internal_error", EXIT_INFER);
         return EXIT_INFER;
     }
     catch (...)
     {
         log_err("internal error: unknown exception\n");
+        emit_error_event("internal_error", EXIT_INFER);
         return EXIT_INFER;
     }
 }
 
+IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+{
+    return run_with_callbacks(argc, argv, out_cb, err_cb, 0, user);
+}
+
+IU_API int iu_run_events(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
+                         iu_event_cb event_cb, void* user)
+{
+    return run_with_callbacks(argc, argv, out_cb, err_cb, event_cb, user);
+}
+
 // 只读计划查询面：与 iu_run 共用同一份解析、校验与计划（见 prepare_plan），
 // 不进入执行编排；异常不得逃出 DLL 边界。
-IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb,
+                       iu_event_cb event_cb, void* user)
 {
     g_out_cb = out_cb;
     g_err_cb = err_cb;
     g_user = user;
+    g_event_cb = event_cb;
     try
     {
         const PlanPrep prep = prepare_plan(argc, argv);
@@ -3097,6 +3204,7 @@ IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, 
         }
         if (!prep.has_plan)
         {
+            emit_error_event(prep.errors.code.c_str(), prep.exit_code);
             emit_plan_errors(prep);
             if (prep.print_usage)
                 print_usage();
@@ -3107,6 +3215,7 @@ IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, 
     }
     catch (...)
     {
+        emit_error_event("internal_error", EXIT_PARAM);
         return EXIT_PARAM;
     }
 }

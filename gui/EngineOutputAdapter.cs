@@ -3,7 +3,7 @@ using System.IO;
 
 namespace ImageUpscaleGui;
 
-// 引擎行/退出码 → 界面状态：行协议解析、进度与 ETA 计算、退出码文案集中在此，不引用 WPF 控件。
+// 引擎事件/退出码 → 界面状态：事件字段翻译、进度与 ETA 计算、退出码文案集中在此，不引用 WPF 控件。
 internal sealed class EngineLineUpdate
 {
     public double? ProgressValue; // 非 null 则更新进度条
@@ -24,61 +24,51 @@ internal sealed class EngineOutputAdapter
 
     public void End() => _etaStopwatch.Stop();
 
-    public EngineLineUpdate OnStdoutLine(string line)
+    // 结构化事件 → 界面更新（kind 与字段名见 engine_api.h）
+    public EngineLineUpdate OnEvent(EngineEvent ev)
     {
-        if (line.StartsWith("progress "))
+        switch (ev.Kind)
         {
-            var parts = line.Split(' ');
-            if (parts.Length == 2 && int.TryParse(parts[1].Split('/')[0], out var d)
-                && int.TryParse(parts[1].Split('/')[1], out var t))
-            {
-                var update = new EngineLineUpdate { ProgressValue = 100.0 * d / Math.Max(1, t) };
-                if (d > _etaLastDone)
-                {
-                    if (t <= 1)
-                    {
-                        update.ProgressText = $"{d}/{t}";
-                    }
-                    else
-                    {
-                        var avgSec = _etaStopwatch.Elapsed.TotalSeconds / d;
-                        var remain = TimeSpan.FromSeconds(avgSec * (t - d));
-                        var eta = d >= 2
-                            ? $" · 预计剩余 {(remain.TotalHours >= 1 ? remain.ToString(@"h\:mm\:ss") : remain.ToString(@"mm\:ss"))}"
-                            : " · 预计剩余 估算中…";
-                        update.ProgressText = $"{d}/{t}{eta}";
-                    }
-                    _etaLastDone = d;
-                }
-                return update;
-            }
-            return null;
+            case "progress":
+                return OnProgress(ev.Done, ev.Total);
+            case "task_done":
+                return new EngineLineUpdate { ProgressValue = 100, ProgressText = "完成" };
+            case "file_done":
+                return new EngineLineUpdate { LogLine = "✔ 成功：" + Path.GetFileName(ev.Output.Trim()) };
+            case "file_skipped":
+                return new EngineLineUpdate { LogLine = "跳过：" + Path.GetFileName(ev.Output.Trim()) };
+            case "file_failed":
+                return new EngineLineUpdate { LogLine = "✘ 失败：" + ev.Path };
+            default:
+                // error 事件：失败原因已由 stderr 错误行与退出码汇总呈现
+                return null;
         }
-        if (line == "done")
-            return new EngineLineUpdate { ProgressValue = 100, ProgressText = "完成" };
-        if (line.EndsWith(" done"))
-        {
-            // 引擎成功行："<输入路径> -> <输出路径> done"（stdout，UTF-8）
-            var body = line[..^5];
-            var outPath = body.Split(" -> ")[^1];
-            return new EngineLineUpdate { LogLine = "✔ 成功：" + Path.GetFileName(outPath.Trim()) };
-        }
-        if (line.EndsWith(" skipped (exists)"))
-        {
-            // 引擎跳过行（输出已存在）："<输入路径> -> <输出路径> skipped (exists)"（stdout，UTF-8）
-            var body = line[..^17];
-            var outPath = body.Split(" -> ")[^1];
-            return new EngineLineUpdate { LogLine = "跳过：" + Path.GetFileName(outPath.Trim()) };
-        }
-        return new EngineLineUpdate { LogLine = line };
     }
 
-    public EngineLineUpdate OnStderrLine(string line)
+    // 引擎行回调的原始行（警告、明细、汇总）原样进日志
+    public EngineLineUpdate OnLine(string line) => new EngineLineUpdate { LogLine = line };
+
+    private EngineLineUpdate OnProgress(int d, int t)
     {
-        if (line.StartsWith("inference failed: ") || line.StartsWith("decode image failed: ")
-            || line.StartsWith("encode image failed: ") || line.StartsWith("cannot write output: "))
-            return new EngineLineUpdate { LogLine = "✘ 失败：" + line[(line.IndexOf(':') + 2)..] };
-        return new EngineLineUpdate { LogLine = line };
+        var update = new EngineLineUpdate { ProgressValue = 100.0 * d / Math.Max(1, t) };
+        if (d > _etaLastDone)
+        {
+            if (t <= 1)
+            {
+                update.ProgressText = $"{d}/{t}";
+            }
+            else
+            {
+                var avgSec = _etaStopwatch.Elapsed.TotalSeconds / d;
+                var remain = TimeSpan.FromSeconds(avgSec * (t - d));
+                var eta = d >= 2
+                    ? $" · 预计剩余 {(remain.TotalHours >= 1 ? remain.ToString(@"h\:mm\:ss") : remain.ToString(@"mm\:ss"))}"
+                    : " · 预计剩余 估算中…";
+                update.ProgressText = $"{d}/{t}{eta}";
+            }
+            _etaLastDone = d;
+        }
+        return update;
     }
 }
 

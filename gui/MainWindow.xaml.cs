@@ -49,6 +49,18 @@ public class ModelEntry
     public bool HasOwnDenoiseSlot => SupportsDenoise && !DenoiseAuto;
 }
 
+// 引擎结构化事件（kind 与字段名同 engine_api.h 的事件 JSON）
+public sealed class EngineEvent
+{
+    public string Kind = "";
+    public string Code = "";
+    public int Done;
+    public int Total;
+    public string Input = "";
+    public string Output = "";
+    public string Path = "";
+}
+
 // 输入列表的一项：一个文件或一个文件夹（文件夹不展开，内部由引擎递归处理）
 public class InputItem
 {
@@ -578,12 +590,15 @@ public partial class MainWindow : Window
         var convertOnly = _convertOnly;
         var m = convertOnly ? null : _models[ModelBox.SelectedIndex];
 
-        // 参数只依赖界面设置，先为每项构建；任一项构建失败都不开始
+        // 参数只依赖界面设置，先为每项构建并经引擎预检；任一项参数不合法都不开始
         var batchArgs = new List<string[]>();
         foreach (var item in items)
         {
             var args = new List<string>();
-            if (!TryBuildArgs(item.Path, convertOnly, m, args, out var argError))
+            var req = BuildArgsRequest(item.Path, convertOnly, m);
+            EngineArgs.Build(req, args);
+            var argError = EngineArgs.PrecheckMessage(req, EngineClient.CheckArgs(args.ToArray()));
+            if (argError != null)
             {
                 MessageBox.Show(argError, "提示");
                 return;
@@ -619,8 +634,9 @@ public partial class MainWindow : Window
             var index = k;
             var exitCode = await Task.Run(() => EngineClient.Run(
                 batchArgs[idx],
-                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStdoutLine(line), index, total)),
-                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnStderrLine(line), index, total))));
+                ev => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnEvent(ev), index, total)),
+                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnLine(line), index, total)),
+                line => Dispatcher.Invoke(() => ApplyEngineUpdate(output.OnLine(line), index, total))));
             output.End();
 
             Log($"引擎退出码 {exitCode} —— {EngineExit.Summary(exitCode)}");
@@ -668,9 +684,9 @@ public partial class MainWindow : Window
         }
     }
 
-    // 按界面设置快照为单个输入项构建引擎参数
-    private bool TryBuildArgs(string input, bool convertOnly, ModelEntry m, List<string> args, out string error)
-        => EngineArgs.TryBuild(new EngineArgsRequest
+    // 按界面设置快照为一个输入项构建参数请求
+    private EngineArgsRequest BuildArgsRequest(string input, bool convertOnly, ModelEntry m)
+        => new EngineArgsRequest
         {
             Input = input,
             ConvertOnly = convertOnly,
@@ -689,7 +705,7 @@ public partial class MainWindow : Window
             DeleteInput = _deleteInput,
             SequenceRename = _sequenceRename,
             Convert = _convertSettings,
-        }, args, out error);
+        };
 
     // 运行态切换：开始与取消互斥；处理中禁止拖入与改列表，输入框与浏览灰置
     private void SetRunningState(bool running)
@@ -844,9 +860,14 @@ internal static class EngineApi
     public delegate void LineCb(IntPtr lineUtf8, IntPtr user);
 
     [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int iu_run(int argc,
+    public static extern int iu_run_events(int argc,
         [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
-        LineCb outCb, LineCb errCb, IntPtr user);
+        LineCb outCb, LineCb errCb, LineCb eventCb, IntPtr user);
+
+    [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int iu_plan_run(int argc,
+        [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] argv,
+        LineCb outCb, LineCb errCb, LineCb eventCb, IntPtr user);
 
     [DllImport("iu_engine", CallingConvention = CallingConvention.Cdecl)]
     public static extern void iu_request_cancel();
@@ -885,10 +906,16 @@ public static class EngineClient
         return list;
     }
 
-    // ---- 工单 27：引擎 P/Invoke（进程内调用），行协议与进程版字节一致 ----
-    public static int Run(string[] args, Action<string> onStdoutLine, Action<string> onStderrLine)
+    // ---- 引擎 P/Invoke（进程内调用）：结构化事件 + 原始人读行 ----
+    public static int Run(string[] args, Action<EngineEvent> onEvent,
+                          Action<string> onStdoutLine, Action<string> onStderrLine)
     {
         // 引擎回调行为 UTF-8 且带结尾换行；去尾后空行不透传。回调委托在同步调用期内由托管栈根持有，无 GC 风险
+        var eventCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
+        {
+            var ev = JsonSerializer.Deserialize<EngineEvent>(CleanLine(p), EventJsonOptions());
+            if (ev != null) onEvent(ev);
+        });
         var outCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
         {
             var s = CleanLine(p);
@@ -906,7 +933,7 @@ public static class EngineClient
 
         try
         {
-            return EngineApi.iu_run(argv.Length, argv, outCb, errCb, IntPtr.Zero);
+            return EngineApi.iu_run_events(argv.Length, argv, outCb, errCb, eventCb, IntPtr.Zero);
         }
         catch (DllNotFoundException)
         {
@@ -915,10 +942,36 @@ public static class EngineClient
         }
         catch (EntryPointNotFoundException)
         {
-            onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run 导出）");
+            onStderrLine("错误：iu_engine.dll 版本不匹配（缺少 iu_run_events 导出）");
             return -1;
         }
     }
+
+    // 参数预检：走引擎只读计划面，取首个参数错误的稳定错误码；通过返回 null
+    public static string CheckArgs(string[] args)
+    {
+        string code = null;
+        var eventCb = new EngineApi.LineCb((IntPtr p, IntPtr _) =>
+        {
+            var ev = JsonSerializer.Deserialize<EngineEvent>(CleanLine(p), EventJsonOptions());
+            if (ev != null && ev.Kind == "error" && code == null && ev.Code.Length > 0) code = ev.Code;
+        });
+
+        var argv = new string[args.Length + 1];
+        argv[0] = "ImageUpscale"; // 占位，引擎解析从 argv[1] 开始
+        Array.Copy(args, 0, argv, 1, args.Length);
+
+        try
+        {
+            EngineApi.iu_plan_run(argv.Length, argv, null, null, eventCb, IntPtr.Zero);
+        }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
+        return code;
+    }
+
+    private static JsonSerializerOptions EventJsonOptions()
+        => new() { IncludeFields = true, PropertyNameCaseInsensitive = true };
 
     // 取消当前运行中的任务（引擎在检查点自查；可在任意线程调用）
     public static void RequestCancel()
