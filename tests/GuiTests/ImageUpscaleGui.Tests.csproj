@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <DebugType>none</DebugType>
+    <!-- 链接的 GUI 源文件里部分字段由未链接的窗口代码赋值，本工程只读默认值；链接源文件只读不写，不报未赋值 -->
+    <NoWarn>CS0649</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <!-- 直接编译 GUI 的纯 C# 源文件（不引用 WPF 工程、不复制代码）；能在此编译即说明它们不依赖 WPF 类型 -->
+  <ItemGroup>
+    <Compile Include="..\..\gui\EngineArgs.cs" Link="gui\EngineArgs.cs" />
+    <Compile Include="..\..\gui\EngineOutputAdapter.cs" Link="gui\EngineOutputAdapter.cs" />
+    <Compile Include="..\..\gui\EngineEvent.cs" Link="gui\EngineEvent.cs" />
+    <Compile Include="..\..\gui\ModelEntry.cs" Link="gui\ModelEntry.cs" />
+    <Compile Include="..\..\gui\EngineAdapter.cs" Link="gui\EngineAdapter.cs" />
+    <Compile Include="..\..\gui\EngineRunner.cs" Link="gui\EngineRunner.cs" />
+    <Compile Include="..\..\gui\DenoiseMemory.cs" Link="gui\DenoiseMemory.cs" />
+    <Compile Include="..\..\gui\NaturalStringComparer.cs" Link="gui\NaturalStringComparer.cs" />
+    <Compile Include="..\..\gui\SettingsStore.cs" Link="gui\SettingsStore.cs" />
+    <Compile Include="..\..\gui\FormatConvertSettings.cs" Link="gui\FormatConvertSettings.cs" />
+    <Compile Include="..\..\gui\BatchRenameRules.cs" Link="gui\BatchRenameRules.cs" />
+    <Compile Include="..\..\gui\BatchRenamePlan.cs" Link="gui\BatchRenamePlan.cs" />
+    <Compile Include="..\..\gui\BatchRenamePath.cs" Link="gui\BatchRenamePath.cs" />
+    <Compile Include="..\..\gui\BatchRenameRecycle.cs" Link="gui\BatchRenameRecycle.cs" />
+  </ItemGroup>
+
+</Project>

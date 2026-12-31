@@ -28,6 +28,8 @@ bld-asan/
 # GUI 构建产物
 gui/bin/
 gui/obj/
+tests/GuiTests/bin/
+tests/GuiTests/obj/
 
 # 实施工作树（本机）
 .worktrees/
