@@ -5,25 +5,15 @@ namespace ImageUpscaleGui;
 
 public partial class FormatConvertSettingsWindow : Window
 {
-    public FormatConvertSettings Result { get; } = new();
+    public FormatConvertSettings Result { get; }
 
     private int _jpgQuality = 90;
     private int _webpQuality = 90;
 
     public FormatConvertSettingsWindow(FormatConvertSettings current)
     {
+        Result = current.Clone();
         InitializeComponent();
-        Result.TargetFormat = current.TargetFormat;
-        Result.ClearInput = current.ClearInput;
-        Result.JpgQuality = current.JpgQuality;
-        Result.JpgSubsampling = current.JpgSubsampling;
-        Result.PngKeepAlpha = current.PngKeepAlpha;
-        Result.WebpQuality = current.WebpQuality;
-        Result.WebpLossless = current.WebpLossless;
-        Result.AddSuffix = current.AddSuffix;
-        Result.OnExist = current.OnExist;
-        Result.DeleteInput = current.DeleteInput;
-        Result.SequenceRename = current.SequenceRename;
         _jpgQuality = current.JpgQuality;
         _webpQuality = current.WebpQuality;
 

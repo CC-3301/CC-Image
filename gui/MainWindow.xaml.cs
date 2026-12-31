@@ -101,8 +101,7 @@ public partial class MainWindow : Window
     // 序列化重命名开关的用户选择（true = 开）。setting.ini 键 LastSeqRename，缺键/非法值回退「关」。
     // 语义：产物名主干换成按现有文件名自然序发的 001/002/…，源文件名不变
     private bool _sequenceRename = SettingsStore.DefaultSequenceRename;
-    // 格式转换：勾选状态与设置窗口各项（构造函数读定，退出时无条件写回）
-    private bool _convertOnly;
+    // 格式转换：勾选状态与设置窗口各项共用一个设置对象（构造函数读定，退出时整块写回）
     private FormatConvertSettings _convertSettings = new();
     // 任务运行中：禁止改输入列表与拖入，开始与取消互斥
     private bool _running;
@@ -157,22 +156,8 @@ public partial class MainWindow : Window
         // 只在那里赋值会让「关窗写回」拿 -1（未选中）或初值把用户存的 png/webp/same 抹成 jpg
         FormatBox.SelectedIndex = SettingsStore.OutputFormatIndexFrom(s.OutputExt);
         // 格式转换设置与勾选状态同理在构造函数读定（OnClosing 无条件写回）
-        _convertOnly = s.ConvertOnly;
-        _convertSettings = new FormatConvertSettings
-        {
-            TargetFormat = s.ConvertTargetFormat,
-            ClearInput = s.ConvertClearInput,
-            JpgQuality = s.ConvertJpgQuality,
-            JpgSubsampling = s.ConvertJpgSubsampling,
-            PngKeepAlpha = s.ConvertPngKeepAlpha,
-            WebpQuality = s.ConvertWebpQuality,
-            WebpLossless = s.ConvertWebpLossless,
-            AddSuffix = s.ConvertAddSuffix,
-            OnExist = s.ConvertOnExist,
-            DeleteInput = s.ConvertDeleteInput,
-            SequenceRename = s.ConvertSequenceRename,
-        };
-        ConvertOnlyCheck.IsChecked = _convertOnly;
+        _convertSettings = s.Convert;
+        ConvertOnlyCheck.IsChecked = _convertSettings.ConvertOnly;
         ApplyConvertOnlyState();
         // 降噪记忆初值：与后缀开关同理（RestoreSettings 在 models 缺失时早退，
         // 若只在那里读，退出时写回会拿初值把用户存的档位抹成默认）
@@ -587,7 +572,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var convertOnly = _convertOnly;
+        var convertOnly = _convertSettings.ConvertOnly;
         var m = convertOnly ? null : _models[ModelBox.SelectedIndex];
 
         // 参数只依赖界面设置，先为每项构建并经引擎预检；任一项参数不合法都不开始
@@ -736,13 +721,13 @@ public partial class MainWindow : Window
     // 勾选「只转换不超分」：模型、尺寸模式、降噪与输出四组与文件处理栏灰置（转换的文件处理在设置窗口里单独配置）
     private void OnConvertOnlyChanged(object sender, RoutedEventArgs e)
     {
-        _convertOnly = ConvertOnlyCheck.IsChecked == true;
+        _convertSettings.ConvertOnly = ConvertOnlyCheck.IsChecked == true;
         ApplyConvertOnlyState();
     }
 
     private void ApplyConvertOnlyState()
     {
-        var enabled = !_convertOnly;
+        var enabled = !_convertSettings.ConvertOnly;
         ModelGroup.IsEnabled = enabled;
         SizeModeGroup.IsEnabled = enabled;
         DenoiseOutputGroup.IsEnabled = enabled;
@@ -820,18 +805,7 @@ public partial class MainWindow : Window
         s.SequenceRename = _sequenceRename;
 
         // 格式转换：勾选状态与设置窗口各项（同样与模型无关）
-        s.ConvertOnly = _convertOnly;
-        s.ConvertTargetFormat = _convertSettings.TargetFormat;
-        s.ConvertClearInput = _convertSettings.ClearInput;
-        s.ConvertJpgQuality = _convertSettings.JpgQuality;
-        s.ConvertJpgSubsampling = _convertSettings.JpgSubsampling;
-        s.ConvertPngKeepAlpha = _convertSettings.PngKeepAlpha;
-        s.ConvertWebpQuality = _convertSettings.WebpQuality;
-        s.ConvertWebpLossless = _convertSettings.WebpLossless;
-        s.ConvertAddSuffix = _convertSettings.AddSuffix;
-        s.ConvertOnExist = _convertSettings.OnExist;
-        s.ConvertDeleteInput = _convertSettings.DeleteInput;
-        s.ConvertSequenceRename = _convertSettings.SequenceRename;
+        s.Convert = _convertSettings;
 
         // 降噪记忆：全局槽写当前值，独立槽按已加载模型清单生成（没被用户碰过的模型
         // 写其默认档，键因此在 setting.ini 里总是可见）；键名按 ini 语法回读

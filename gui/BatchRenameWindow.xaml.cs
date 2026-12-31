@@ -81,6 +81,9 @@ public partial class BatchRenameWindow : Window
     private Point _dragStart;
     private bool _draggingTab;
 
+    // 批量重命名规则的唯一持有对象：界面改动同步进它，关闭时整块落盘
+    private BatchRenameRules _rules = new();
+
     // 序号页预设列表
     private readonly List<string> _presets = new();
 
@@ -120,107 +123,91 @@ public partial class BatchRenameWindow : Window
 
     private void LoadSettings()
     {
-        var s = SettingsStore.Load();
+        _rules = SettingsStore.Load().BatchRename;
         _tabOrder.Clear();
-        _tabOrder.AddRange(BatchRenameEvaluator.NormalizeTabOrder(s.BatchRenameTabOrder).Split(','));
-        _tabEnabled[BatchRenameEvaluator.TabReplace] = s.BatchRenameReplaceEnabled;
-        _tabEnabled[BatchRenameEvaluator.TabSeq] = s.BatchRenameSeqEnabled;
-        _tabEnabled[BatchRenameEvaluator.TabAdd] = s.BatchRenameAddEnabled;
-        _tabEnabled[BatchRenameEvaluator.TabDelete] = s.BatchRenameDeleteEnabled;
+        _tabOrder.AddRange(_rules.TabOrder.Split(','));
+        _tabEnabled[BatchRenameEvaluator.TabReplace] = _rules.ReplaceEnabled;
+        _tabEnabled[BatchRenameEvaluator.TabSeq] = _rules.SeqEnabled;
+        _tabEnabled[BatchRenameEvaluator.TabAdd] = _rules.AddEnabled;
+        _tabEnabled[BatchRenameEvaluator.TabDelete] = _rules.DeleteEnabled;
         _presets.Clear();
-        _presets.AddRange(s.BatchRenameSeqPresets);
+        _presets.AddRange(_rules.SeqPresets);
 
-        ReplaceFindInput.Text = s.BatchRenameReplaceFind;
-        ReplaceWithInput.Text = s.BatchRenameReplaceWith;
-        ReplaceRegexCheck.IsChecked = s.BatchRenameReplaceRegex;
-        ReplaceCaseCheck.IsChecked = s.BatchRenameReplaceCaseSensitive;
+        ReplaceFindInput.Text = _rules.ReplaceFind;
+        ReplaceWithInput.Text = _rules.ReplaceWith;
+        ReplaceRegexCheck.IsChecked = _rules.ReplaceRegex;
+        ReplaceCaseCheck.IsChecked = _rules.ReplaceCaseSensitive;
 
-        SeqTemplateInput.Text = s.BatchRenameSeqTemplate;
-        _seqStart = s.BatchRenameSeqStart;
-        _seqStep = s.BatchRenameSeqStep;
-        _seqDigits = s.BatchRenameSeqDigits;
+        SeqTemplateInput.Text = _rules.SeqTemplate;
+        _seqStart = _rules.SeqStart;
+        _seqStep = _rules.SeqStep;
+        _seqDigits = _rules.SeqDigits;
         SeqStartInput.Text = _seqStart.ToString();
         SeqStepInput.Text = _seqStep.ToString();
         SeqDigitsInput.Text = _seqDigits.ToString();
-        SeqPadCheck.IsChecked = s.BatchRenameSeqPad;
+        SeqPadCheck.IsChecked = _rules.SeqPad;
 
-        AddPrefixInput.Text = s.BatchRenameAddPrefix;
-        AddSuffixInput.Text = s.BatchRenameAddSuffix;
-        AddByPosCheck.IsChecked = s.BatchRenameAddByPos;
-        _addPos = s.BatchRenameAddPos;
+        AddPrefixInput.Text = _rules.AddPrefix;
+        AddSuffixInput.Text = _rules.AddSuffix;
+        AddByPosCheck.IsChecked = _rules.AddByPos;
+        _addPos = _rules.AddPos;
         AddPosInput.Text = _addPos.ToString();
-        AddPosTextInput.Text = s.BatchRenameAddPosText;
+        AddPosTextInput.Text = _rules.AddPosText;
 
-        DelKeywordInput.Text = s.BatchRenameDeleteKeyword;
-        DelByPosCheck.IsChecked = s.BatchRenameDeleteByPos;
-        _delPos = s.BatchRenameDeletePos;
-        _delCount = s.BatchRenameDeleteCount;
+        DelKeywordInput.Text = _rules.DelKeyword;
+        DelByPosCheck.IsChecked = _rules.DelByPos;
+        _delPos = _rules.DelPos;
+        _delCount = _rules.DelCount;
         DelPosInput.Text = _delPos.ToString();
         DelCountInput.Text = _delCount.ToString();
 
-        ClearAfterCheck.IsChecked = s.BatchRenameClearAfter;
-        OverwriteCheck.IsChecked = s.BatchRenameOverwrite;
+        ClearAfterCheck.IsChecked = _rules.ClearAfter;
+        OverwriteCheck.IsChecked = _rules.Overwrite;
     }
 
     protected override void OnClosed(EventArgs e)
     {
         ClosePresetPopup();
         var s = SettingsStore.Load();
-        s.BatchRenameTabOrder = string.Join(",", _tabOrder);
-        s.BatchRenameReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
-        s.BatchRenameSeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
-        s.BatchRenameAddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
-        s.BatchRenameDeleteEnabled = _tabEnabled[BatchRenameEvaluator.TabDelete];
-        s.BatchRenameReplaceFind = ReplaceFindInput.Text;
-        s.BatchRenameReplaceWith = ReplaceWithInput.Text;
-        s.BatchRenameReplaceRegex = ReplaceRegexCheck.IsChecked == true;
-        s.BatchRenameReplaceCaseSensitive = ReplaceCaseCheck.IsChecked == true;
-        s.BatchRenameSeqTemplate = SeqTemplateInput.Text;
-        s.BatchRenameSeqStart = _seqStart;
-        s.BatchRenameSeqStep = _seqStep;
-        s.BatchRenameSeqDigits = _seqDigits;
-        s.BatchRenameSeqPad = SeqPadCheck.IsChecked == true;
-        s.BatchRenameSeqPresets = new List<string>(_presets);
-        s.BatchRenameAddPrefix = AddPrefixInput.Text;
-        s.BatchRenameAddSuffix = AddSuffixInput.Text;
-        s.BatchRenameAddByPos = AddByPosCheck.IsChecked == true;
-        s.BatchRenameAddPos = _addPos;
-        s.BatchRenameAddPosText = AddPosTextInput.Text;
-        s.BatchRenameDeleteKeyword = DelKeywordInput.Text;
-        s.BatchRenameDeleteByPos = DelByPosCheck.IsChecked == true;
-        s.BatchRenameDeletePos = _delPos;
-        s.BatchRenameDeleteCount = _delCount;
-        s.BatchRenameClearAfter = ClearAfterCheck.IsChecked == true;
-        s.BatchRenameOverwrite = OverwriteCheck.IsChecked == true;
+        var r = BuildRules();
+        r.TabOrder = string.Join(",", _tabOrder);
+        r.ReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
+        r.SeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
+        r.AddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
+        r.DeleteEnabled = _tabEnabled[BatchRenameEvaluator.TabDelete];
+        r.SeqPresets = new List<string>(_presets);
+        s.BatchRename = r;
         SettingsStore.Save(s);
         base.OnClosed(e);
     }
 
     // ---------- 规则读取 ----------
 
-    private BatchRenameRules BuildRules() => new()
+    // 把控件当前值写回唯一规则对象
+    private BatchRenameRules BuildRules()
     {
-        ReplaceFind = ReplaceFindInput.Text,
-        ReplaceWith = ReplaceWithInput.Text,
-        ReplaceRegex = ReplaceRegexCheck.IsChecked == true,
-        ReplaceCaseSensitive = ReplaceCaseCheck.IsChecked == true,
-        SeqTemplate = SeqTemplateInput.Text,
-        SeqStart = _seqStart,
-        SeqStep = _seqStep,
-        SeqDigits = _seqDigits,
-        SeqPad = SeqPadCheck.IsChecked == true,
-        AddPrefix = AddPrefixInput.Text,
-        AddSuffix = AddSuffixInput.Text,
-        AddByPos = AddByPosCheck.IsChecked == true,
-        AddPos = _addPos,
-        AddPosText = AddPosTextInput.Text,
-        DelKeyword = DelKeywordInput.Text,
-        DelByPos = DelByPosCheck.IsChecked == true,
-        DelPos = _delPos,
-        DelCount = _delCount,
-        ClearAfter = ClearAfterCheck.IsChecked == true,
-        Overwrite = OverwriteCheck.IsChecked == true,
-    };
+        _rules.ReplaceFind = ReplaceFindInput.Text;
+        _rules.ReplaceWith = ReplaceWithInput.Text;
+        _rules.ReplaceRegex = ReplaceRegexCheck.IsChecked == true;
+        _rules.ReplaceCaseSensitive = ReplaceCaseCheck.IsChecked == true;
+        _rules.SeqTemplate = SeqTemplateInput.Text;
+        _rules.SeqStart = _seqStart;
+        _rules.SeqStep = _seqStep;
+        _rules.SeqDigits = _seqDigits;
+        _rules.SeqPad = SeqPadCheck.IsChecked == true;
+        _rules.AddPrefix = AddPrefixInput.Text;
+        _rules.AddSuffix = AddSuffixInput.Text;
+        _rules.AddByPos = AddByPosCheck.IsChecked == true;
+        _rules.AddPos = _addPos;
+        _rules.AddPosText = AddPosTextInput.Text;
+        _rules.DelKeyword = DelKeywordInput.Text;
+        _rules.DelByPos = DelByPosCheck.IsChecked == true;
+        _rules.DelPos = _delPos;
+        _rules.DelCount = _delCount;
+        _rules.ClearAfter = ClearAfterCheck.IsChecked == true;
+        _rules.Overwrite = OverwriteCheck.IsChecked == true;
+        return _rules;
+    }
 
     // ---------- 页签 ----------
 
