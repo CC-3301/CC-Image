@@ -2043,8 +2043,9 @@ static int run_files(Engine* engine, const std::wstring& models_dir, const Model
     return pipeline.run();
 }
 
-// 引擎主体：由导出面 iu_run 包裹（异常不得逃出 DLL 边界）
-static int iu_run_impl(int argc, const wchar_t* const* argv)
+// ---- argv → 运行计划：解析、校验、命名段与运行选项（纯函数：不读盘、不探测 GPU、不加载模型权重） ----
+// 解析产物：各开关原值 + 开关是否出现（尺寸模式互斥要看出现与否，不看值）
+struct CliArgs
 {
     path_t inputpath;
     path_t model_id = PATHSTR("waifu2x_upconv_7_art");
@@ -2057,65 +2058,98 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
     int target_value = 0;
     bool target_is_width = true;
     path_t format = PATHSTR("jpg");
-    bool format_same = false; // 工单 71：-f same —— 逐文件跟随输入格式
+    bool format_same = false; // -f same：逐文件跟随输入格式
     int quality = 90;
     int tilesize_arg = 0;
     int gpuid_arg = -1000; // -1000 = auto
     int denoise_level = 0;
-    int down_filter = RF_LANCZOS3; // 工单 42：降采样滤镜，默认 Lanczos
+    int down_filter = RF_LANCZOS3; // 降采样滤镜，默认 Lanczos
     SuffixMode suffix = SUFFIX_BOTH; // 四态：段落在输出文件夹名上还是产物文件名上（默认两者）
     bool delete_input = false; // 写成完整 tmp 后、改名成目标前删除
     bool sequence = false;     // 序列化重命名：产物名主干换成按自然序发的编号
-    bool denoise_auto = false; // AUTO：按文件伪影估计自动选档（工单 06）
+    bool denoise_auto = false; // AUTO：按文件伪影估计自动选档
     bool convert_only = false; // 只转换不超分：不加载模型、不改尺寸，只解码后按 -f 目标格式重编码
-    OnExistMode on_exist = ON_EXIST_REPLACE; // 输出已存在时：替换默认 / 跳过 / 重命名（转换模式由 GUI 传入）
+    OnExistMode on_exist = ON_EXIST_REPLACE; // 输出已存在时：替换默认 / 跳过 / 重命名
     int jpg_subsampling = 2;   // 转换模式 JPG 二次采样：0 = 4:4:4，1 = 4:2:2，2 = 4:2:0
     bool png_keep_alpha = true; // 转换模式 PNG 保留透明通道（false = 铺白底）
     bool webp_lossless = false; // 转换模式 WebP 无损（开时忽略 -q）
-    int verbose = 0;
+    bool verbose = false;
+    bool target_mode = false; // 目标尺寸模式（--width/--height 且非转换模式）
+};
 
-    setlocale(LC_ALL, "");
+// 解析与前置校验的结果：错误逐条按原顺序收集（每条对应一次日志回调），由调用方原样输出
+struct CliParse
+{
+    bool has_args = false;              // 解析与前置校验全部通过
+    int exit_code = EXIT_OK;            // has_args=false 时的退出码
+    bool usage_only = false;            // -h：只打印用法并返回 EXIT_OK
+    bool print_usage = false;           // 报错后是否附打印用法
+    std::vector<std::string> err_lines; // 已格式化、含结尾换行的错误行
+    CliArgs args;
+};
 
+static void push_err(std::vector<std::string>& lines, const char* fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    va_list ap2;
+    va_copy(ap2, ap);
+    const int n = vsnprintf(NULL, 0, fmt, ap2);
+    va_end(ap2);
+    if (n > 0)
+    {
+        std::string s((size_t)n, '\0');
+        vsnprintf(&s[0], (size_t)n + 1, fmt, ap);
+        lines.push_back(s);
+    }
+    va_end(ap);
+}
+
+static CliParse parse_cli(int argc, const wchar_t* const* argv)
+{
+    CliParse r;
+    CliArgs& args = r.args;
     for (int i = 1; i < argc; i++)
     {
         const wchar_t* a = argv[i];
         if (wcscmp(a, L"-i") == 0 && i + 1 < argc)
         {
-            inputpath = argv[++i];
+            args.inputpath = argv[++i];
         }
         else if (wcscmp(a, L"-m") == 0 && i + 1 < argc)
         {
-            model_id = argv[++i];
+            args.model_id = argv[++i];
         }
         else if (wcscmp(a, L"-s") == 0 && i + 1 < argc)
         {
-            scale_arg = wcstod(argv[++i], NULL);
-            scale_given = true;
+            args.scale_arg = wcstod(argv[++i], NULL);
+            args.scale_given = true;
         }
         else if (wcscmp(a, L"--width") == 0 && i + 1 < argc)
         {
-            target_value = iu_wtoi(argv[++i]);
-            width_given = true;
-            target_is_width = true;
+            args.target_value = iu_wtoi(argv[++i]);
+            args.width_given = true;
+            args.target_is_width = true;
         }
         else if (wcscmp(a, L"--height") == 0 && i + 1 < argc)
         {
-            target_value = iu_wtoi(argv[++i]);
-            height_given = true;
-            target_is_width = false;
+            args.target_value = iu_wtoi(argv[++i]);
+            args.height_given = true;
+            args.target_is_width = false;
         }
         else if (wcscmp(a, L"--denoise") == 0 && i + 1 < argc)
         {
             std::wstring d = argv[++i];
-            if (d == L"none") denoise_level = 0;
-            else if (d == L"low") denoise_level = 1;
-            else if (d == L"mid") denoise_level = 2;
-            else if (d == L"high") denoise_level = 3;
-            else if (d == L"auto") denoise_auto = true;
+            if (d == L"none") args.denoise_level = 0;
+            else if (d == L"low") args.denoise_level = 1;
+            else if (d == L"mid") args.denoise_level = 2;
+            else if (d == L"high") args.denoise_level = 3;
+            else if (d == L"auto") args.denoise_auto = true;
             else
             {
-                log_err("invalid --denoise level (auto/none/low/mid/high)\n");
-                return EXIT_PARAM;
+                push_err(r.err_lines, "invalid --denoise level (auto/none/low/mid/high)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--down-filter") == 0 && i + 1 < argc)
@@ -2132,267 +2166,305 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
             }
             if (found < 0)
             {
-                log_err("invalid --down-filter (lanczos/catmullrom/bicubic/box)\n");
-                return EXIT_PARAM;
+                push_err(r.err_lines, "invalid --down-filter (lanczos/catmullrom/bicubic/box)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
-            down_filter = found;
+            args.down_filter = found;
         }
         else if (wcscmp(a, L"-f") == 0 && i + 1 < argc)
         {
             std::wstring f = argv[++i];
-            if (f == L"same") // 工单 71：逐文件跟随输入格式
+            if (f == L"same") // 逐文件跟随输入格式
             {
                 // 末次生效：`-f bad -f same` 里最后一个参数是 same，就该按 same 跑 ——
                 // format 归位默认值，否则校验会拿前一个非法值报 EXIT_PARAM
-                format_same = true;
-                format = PATHSTR("jpg");
+                args.format_same = true;
+                args.format = PATHSTR("jpg");
             }
             else
             {
                 // 末次生效（与其它标量项一致）：`-f same -f jpg` 不该让后一个被静默忽略
-                format_same = false;
-                format = f;
+                args.format_same = false;
+                args.format = f;
             }
         }
         else if (wcscmp(a, L"-q") == 0 && i + 1 < argc)
         {
-            quality = iu_wtoi(argv[++i]);
+            args.quality = iu_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"-t") == 0 && i + 1 < argc)
         {
-            tilesize_arg = iu_wtoi(argv[++i]);
+            args.tilesize_arg = iu_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"-g") == 0 && i + 1 < argc)
         {
-            gpuid_arg = iu_wtoi(argv[++i]);
+            args.gpuid_arg = iu_wtoi(argv[++i]);
         }
         else if (wcscmp(a, L"--models-dir") == 0 && i + 1 < argc)
         {
-            models_dir = argv[++i];
-            models_dir_given = true;
+            args.models_dir = argv[++i];
+            args.models_dir_given = true;
         }
         else if (wcscmp(a, L"--suffix") == 0 && i + 1 < argc)
         {
             std::wstring m = argv[++i];
-            if (m == L"both") suffix = SUFFIX_BOTH;
-            else if (m == L"folder") suffix = SUFFIX_FOLDER;
-            else if (m == L"file") suffix = SUFFIX_FILE;
-            else if (m == L"none") suffix = SUFFIX_NONE;
+            if (m == L"both") args.suffix = SUFFIX_BOTH;
+            else if (m == L"folder") args.suffix = SUFFIX_FOLDER;
+            else if (m == L"file") args.suffix = SUFFIX_FILE;
+            else if (m == L"none") args.suffix = SUFFIX_NONE;
             else
             {
-                log_err("invalid --suffix value (both/folder/file/none)\n");
-                return EXIT_PARAM;
+                push_err(r.err_lines, "invalid --suffix value (both/folder/file/none)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--no-rename") == 0)
         {
-            suffix = SUFFIX_NONE; // 与 --suffix none 同义；末次生效，与其它标量项一致
+            args.suffix = SUFFIX_NONE; // 与 --suffix none 同义；末次生效，与其它标量项一致
         }
         else if (wcscmp(a, L"--delete-input") == 0)
         {
-            delete_input = true;
+            args.delete_input = true;
         }
         else if (wcscmp(a, L"--sequence") == 0)
         {
-            sequence = true;
+            args.sequence = true;
         }
         else if (wcscmp(a, L"--convert-only") == 0)
         {
-            convert_only = true;
+            args.convert_only = true;
         }
         else if (wcscmp(a, L"--subsampling") == 0 && i + 1 < argc)
         {
             std::wstring s = argv[++i];
-            if (s == L"444") jpg_subsampling = 0;
-            else if (s == L"422") jpg_subsampling = 1;
-            else if (s == L"420") jpg_subsampling = 2;
+            if (s == L"444") args.jpg_subsampling = 0;
+            else if (s == L"422") args.jpg_subsampling = 1;
+            else if (s == L"420") args.jpg_subsampling = 2;
             else
             {
-                log_err("invalid --subsampling value (444/422/420)\n");
-                return EXIT_PARAM;
+                push_err(r.err_lines, "invalid --subsampling value (444/422/420)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--png-alpha") == 0 && i + 1 < argc)
         {
             std::wstring m = argv[++i];
-            if (m == L"keep") png_keep_alpha = true;
-            else if (m == L"white") png_keep_alpha = false;
+            if (m == L"keep") args.png_keep_alpha = true;
+            else if (m == L"white") args.png_keep_alpha = false;
             else
             {
-                log_err("invalid --png-alpha value (keep/white)\n");
-                return EXIT_PARAM;
+                push_err(r.err_lines, "invalid --png-alpha value (keep/white)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"--webp-lossless") == 0)
         {
-            webp_lossless = true;
+            args.webp_lossless = true;
         }
         else if (wcscmp(a, L"--on-exist") == 0 && i + 1 < argc)
         {
             std::wstring m = argv[++i];
-            if (m == L"replace") on_exist = ON_EXIST_REPLACE;
-            else if (m == L"skip") on_exist = ON_EXIST_SKIP;
-            else if (m == L"rename") on_exist = ON_EXIST_RENAME;
+            if (m == L"replace") args.on_exist = ON_EXIST_REPLACE;
+            else if (m == L"skip") args.on_exist = ON_EXIST_SKIP;
+            else if (m == L"rename") args.on_exist = ON_EXIST_RENAME;
             else
             {
-                log_err("invalid --on-exist value (skip/replace/rename)\n");
-                return EXIT_PARAM;
+                push_err(r.err_lines, "invalid --on-exist value (skip/replace/rename)\n");
+                r.exit_code = EXIT_PARAM;
+                return r;
             }
         }
         else if (wcscmp(a, L"-v") == 0)
         {
-            verbose = 1;
+            args.verbose = true;
         }
         else if (wcscmp(a, L"-h") == 0)
         {
-            print_usage();
-            return EXIT_OK;
+            r.usage_only = true;
+            r.exit_code = EXIT_OK;
+            return r;
         }
         else
         {
-            log_err("unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
-            print_usage();
-            return EXIT_PARAM;
+            push_err(r.err_lines, "unknown or incomplete argument: %s\n", iu_to_utf8(a).c_str());
+            r.print_usage = true;
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
     }
 
-    if (inputpath.empty())
+    if (args.inputpath.empty())
     {
-        log_err("missing -i input path\n");
-        print_usage();
-        return EXIT_PARAM;
+        push_err(r.err_lines, "missing -i input path\n");
+        r.print_usage = true;
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
     // 尺寸模式三选一（规格：宽/高互斥，且与倍率互斥）
     {
-        int modes = (width_given ? 1 : 0) + (height_given ? 1 : 0) + (scale_given ? 1 : 0);
+        int modes = (args.width_given ? 1 : 0) + (args.height_given ? 1 : 0) + (args.scale_given ? 1 : 0);
         if (modes > 1)
         {
-            log_err("-s, --width and --height are mutually exclusive\n");
-            return EXIT_PARAM;
+            push_err(r.err_lines, "-s, --width and --height are mutually exclusive\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
-        if ((width_given || height_given) && target_value <= 0)
+        if ((args.width_given || args.height_given) && args.target_value <= 0)
         {
-            log_err("invalid target size (must be > 0)\n");
-            return EXIT_PARAM;
+            push_err(r.err_lines, "invalid target size (must be > 0)\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
     }
-    bool target_mode = width_given || height_given;
-    if (convert_only)
-        target_mode = false; // 转换模式不参与尺寸规划
+    args.target_mode = args.width_given || args.height_given;
+    if (args.convert_only)
+        args.target_mode = false; // 转换模式不参与尺寸规划
 
     // ---- 参数校验（全部 -> EXIT_PARAM） ----
-    // 工单 71：`-f same` 已在解析时置 format_same，此时 format 保持默认 jpg（不参与编码）
-    if (wcscmp(format.c_str(), L"jpg") != 0 && wcscmp(format.c_str(), L"png") != 0 && wcscmp(format.c_str(), L"webp") != 0)
+    // `-f same` 已在解析时置 format_same，此时 format 保持默认 jpg（不参与编码）
+    if (wcscmp(args.format.c_str(), L"jpg") != 0 && wcscmp(args.format.c_str(), L"png") != 0 &&
+        wcscmp(args.format.c_str(), L"webp") != 0)
     {
-        log_err("invalid format argument (jpg/png/webp/same)\n");
-        return EXIT_PARAM;
+        push_err(r.err_lines, "invalid format argument (jpg/png/webp/same)\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
-    if (convert_only && format_same)
+    if (args.convert_only && args.format_same)
     {
-        log_err("--convert-only requires -f jpg/png/webp\n");
-        return EXIT_PARAM;
-    }
-
-    if (quality < 0 || quality > 100)
-    {
-        log_err("invalid quality argument (0-100)\n");
-        return EXIT_PARAM;
+        push_err(r.err_lines, "--convert-only requires -f jpg/png/webp\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
-    if (tilesize_arg != 0 && tilesize_arg < 32)
+    if (args.quality < 0 || args.quality > 100)
     {
-        log_err("invalid tilesize argument (>=32 or 0=auto)\n");
-        return EXIT_PARAM;
+        push_err(r.err_lines, "invalid quality argument (0-100)\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
+    if (args.tilesize_arg != 0 && args.tilesize_arg < 32)
+    {
+        push_err(r.err_lines, "invalid tilesize argument (>=32 or 0=auto)\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
+    }
+
+    r.has_args = true;
+    r.exit_code = EXIT_OK;
+    return r;
+}
+
+// 运行计划：执行编排只消耗这一份计划
+struct RunPlan
+{
+    path_t inputpath;
+    path_t model_id;
+    path_t models_dir;
+    int model_index = -1; // -1 = 转换模式 / 无模型模式（空占位清单）
+    int denoise_level = 0;
+    int tilesize_arg = 0;
+    int gpuid_arg = -1000;
+    NamingSegments naming;
+    RunOptions opt;
+};
+
+struct PlanOutcome
+{
+    bool ok = false;
+    int exit_code = EXIT_PARAM;
+    std::vector<std::string> err_lines;
+    RunPlan plan;
+};
+
+// 模型相关校验 + 命名段 + 运行选项（纯函数：只依赖入参与已解析的模型清单）
+static PlanOutcome plan_run(const CliArgs& args, const std::vector<ModelInfo>& models)
+{
+    PlanOutcome r;
     // 转换模式与无模型模式（-m none）不加载模型：模型清单与参数校验整段跳过
-    const bool no_model = !convert_only && model_id == PATHSTR("none");
+    const bool convert_only = args.convert_only;
+    const bool no_model = !convert_only && args.model_id == PATHSTR("none");
     ModelInfo convert_dummy;
-    std::vector<ModelInfo> models;
-    const ModelInfo* mi = 0;
+    const ModelInfo* mi = &convert_dummy;
     if (!convert_only && !no_model)
     {
-    // ---- 模型清单 ----
-    // 定位顺序：显式 --models-dir > 引擎目录/models > 引擎上级/models > CWD/models
-    if (!load_models(models_dir, models_dir_given, models, models_dir))
-    {
-        log_err("cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
-        return EXIT_PARAM;
-    }
-
-    std::string wid(model_id.begin(), model_id.end());
-    for (const ModelInfo& m : models)
-    {
-        if (m.id == wid)
+        const std::string wid(args.model_id.begin(), args.model_id.end());
+        for (size_t i = 0; i < models.size(); i++)
         {
-            mi = &m;
-            break;
+            if (models[i].id == wid)
+            {
+                r.plan.model_index = (int)i;
+                break;
+            }
         }
-    }
-    if (!mi)
-    {
-        log_err("unknown model id: %s\n", iu_to_utf8(model_id).c_str());
-        return EXIT_PARAM;
-    }
-    }
-    else
-    {
-        mi = &convert_dummy;
+        if (r.plan.model_index < 0)
+        {
+            push_err(r.err_lines, "unknown model id: %s\n", iu_to_utf8(args.model_id).c_str());
+            r.exit_code = EXIT_PARAM;
+            return r;
+        }
+        mi = &models[(size_t)r.plan.model_index];
     }
 
-    if (!convert_only && !no_model && denoise_auto)
+    int denoise_level = args.denoise_level;
+    if (!convert_only && !no_model && args.denoise_auto)
     {
         // AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
         // 只有 无/高）会在运行期落到不存在的档位，故 AUTO 要求 无/低/中/高 四档齐备
         if (!denoise_auto_eligible(*mi))
         {
-            log_err("model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n", mi->id.c_str());
-            return EXIT_PARAM;
+            push_err(r.err_lines, "model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n",
+                     mi->id.c_str());
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
         denoise_level = 0; // 具体档位按文件估计（见 run_files）
     }
     if (!convert_only && !no_model && mi->denoise.find(denoise_level) == mi->denoise.end())
     {
-        log_err("model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
-        return EXIT_PARAM;
+        push_err(r.err_lines, "model %s does not support denoise level %d\n", mi->id.c_str(), denoise_level);
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
-    if (no_model && (denoise_auto || denoise_level != 0))
+    if (no_model && (args.denoise_auto || denoise_level != 0))
     {
-        log_err("no-model mode only supports --denoise none\n");
-        return EXIT_PARAM;
+        push_err(r.err_lines, "no-model mode only supports --denoise none\n");
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
 
     // ---- 命名段 ----
     std::wstring wdisplay = no_model ? L"Resize" : std::wstring(mi->display.begin(), mi->display.end());
     wchar_t scale_seg[24];
-    if (target_mode)
+    if (args.target_mode)
     {
-        swprintf(scale_seg, 24, L"%dx", target_value);
+        swprintf(scale_seg, 24, L"%dx", args.target_value);
     }
     else
     {
-        swprintf(scale_seg, 24, L"%.1fx", scale_arg);
+        swprintf(scale_seg, 24, L"%.1fx", args.scale_arg);
     }
-    // 降噪段一律写解析档位（含 n0，工单 39）：无降噪（手动"无"或 AUTO 解析为 0）写 -n0，
+    // 降噪段一律写解析档位（含 n0）：无降噪（手动"无"或 AUTO 解析为 0）写 -n0，
     // 低/中/高写 -n1/2/3；直通缩放不跑模型，永不写该段
     std::wstring denoise_seg = L"-n" + std::to_wstring(denoise_level);
 
-    const NamingSegments naming = [&] {
-        NamingSegments n;
-        n.display = wdisplay;
-        n.denoise_seg = denoise_seg;
-        n.scale_seg = scale_seg;
-        return n;
-    }();
+    NamingSegments naming;
+    naming.display = wdisplay;
+    naming.denoise_seg = denoise_seg;
+    naming.scale_seg = scale_seg;
 
     // 倍率模式：倍数合法性（清单原生倍率；无模型模式任意正倍率）
-    if (!convert_only && !no_model && !target_mode)
+    if (!convert_only && !no_model && !args.target_mode)
     {
         bool ok = false;
         for (int s : mi->scales)
         {
-            if ((double)s == scale_arg)
+            if ((double)s == args.scale_arg)
             {
                 ok = true;
                 break;
@@ -2400,45 +2472,270 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         }
         if (!ok)
         {
-            log_err("unsupported scale %g for model %s (native:", scale_arg, mi->id.c_str());
+            push_err(r.err_lines, "unsupported scale %g for model %s (native:", args.scale_arg, mi->id.c_str());
             for (int s : mi->scales)
-                log_err(" %dx", s);
-            log_err(")\n");
-            return EXIT_PARAM;
+                push_err(r.err_lines, " %dx", s);
+            push_err(r.err_lines, ")\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
         }
     }
-    if (no_model && !target_mode && !(scale_arg > 0))
+    if (no_model && !args.target_mode && !(args.scale_arg > 0))
     {
-        log_err("invalid scale for -m none: %g\n", scale_arg);
-        return EXIT_PARAM;
+        push_err(r.err_lines, "invalid scale for -m none: %g\n", args.scale_arg);
+        r.exit_code = EXIT_PARAM;
+        return r;
     }
-    const int run_scale = no_model ? 1 : (target_mode ? mi->scales.back() : (int)scale_arg);
+    const int run_scale = no_model ? 1 : (args.target_mode ? mi->scales.back() : (int)args.scale_arg);
 
-    // 运行期标量参数（工单 61）：构造一律具名赋值（工单 65），不依赖字段顺序
-    RunOptions opt = [&] {
-        RunOptions o;
-        o.format = format;
-        o.format_same = format_same;
-        o.quality = quality;
-        o.run_scale = run_scale;
-        o.target_mode = target_mode;
-        o.target_value = target_value;
-        o.target_is_width = target_is_width;
-        o.down_filter = down_filter;
-        o.denoise_auto = denoise_auto && !convert_only;
-        o.verbose = verbose != 0;
-        o.suffix = suffix;
-        o.delete_input = delete_input;
-        o.sequence = sequence;
-        o.convert_only = convert_only;
-        o.on_exist = on_exist;
-        o.no_model = no_model;
-        o.scale_arg = scale_arg;
-        o.jpg_subsampling = jpg_subsampling;
-        o.png_keep_alpha = png_keep_alpha;
-        o.webp_lossless = webp_lossless;
-        return o;
-    }();
+    // 运行期标量参数：构造一律具名赋值，不依赖字段顺序
+    RunOptions o;
+    o.format = args.format;
+    o.format_same = args.format_same;
+    o.quality = args.quality;
+    o.run_scale = run_scale;
+    o.target_mode = args.target_mode;
+    o.target_value = args.target_value;
+    o.target_is_width = args.target_is_width;
+    o.down_filter = args.down_filter;
+    o.denoise_auto = args.denoise_auto && !convert_only;
+    o.verbose = args.verbose;
+    o.suffix = args.suffix;
+    o.delete_input = args.delete_input;
+    o.sequence = args.sequence;
+    o.convert_only = convert_only;
+    o.on_exist = args.on_exist;
+    o.no_model = no_model;
+    o.scale_arg = args.scale_arg;
+    o.jpg_subsampling = args.jpg_subsampling;
+    o.png_keep_alpha = args.png_keep_alpha;
+    o.webp_lossless = args.webp_lossless;
+
+    r.plan.inputpath = args.inputpath;
+    r.plan.model_id = args.model_id;
+    r.plan.models_dir = args.models_dir;
+    r.plan.denoise_level = denoise_level;
+    r.plan.tilesize_arg = args.tilesize_arg;
+    r.plan.gpuid_arg = args.gpuid_arg;
+    r.plan.naming = naming;
+    r.plan.opt = o;
+    r.ok = true;
+    r.exit_code = EXIT_OK;
+    return r;
+}
+
+// 参数阶段全流程（唯一触碰文件系统的一步：需要模型时读取模型清单 manifest.conf；
+// 不写盘、不加载模型权重、不探测 GPU）
+struct PlanPrep
+{
+    bool has_plan = false;
+    bool usage_only = false;
+    bool print_usage = false;
+    int exit_code = EXIT_OK;
+    std::vector<std::string> err_lines;
+    RunPlan plan;
+    std::vector<ModelInfo> models;
+    ModelInfo dummy;
+
+    const ModelInfo& model() const
+    {
+        return plan.model_index >= 0 ? models[(size_t)plan.model_index] : dummy;
+    }
+};
+
+static PlanPrep prepare_plan(int argc, const wchar_t* const* argv)
+{
+    setlocale(LC_ALL, ""); // 与既有命令行一致：按环境 locale 解析数字
+
+    PlanPrep r;
+    const CliParse parsed = parse_cli(argc, argv);
+    if (parsed.usage_only)
+    {
+        r.usage_only = true;
+        r.exit_code = EXIT_OK;
+        return r;
+    }
+    if (!parsed.has_args)
+    {
+        r.exit_code = parsed.exit_code;
+        r.print_usage = parsed.print_usage;
+        r.err_lines = parsed.err_lines;
+        return r;
+    }
+    const CliArgs& args = parsed.args;
+    const bool no_model = !args.convert_only && args.model_id == PATHSTR("none");
+    PlanOutcome outcome;
+    if (!args.convert_only && !no_model)
+    {
+        // ---- 模型清单 ----
+        // 定位顺序：显式 --models-dir > 引擎目录/models > 引擎上级/models > CWD/models
+        path_t resolved = args.models_dir;
+        if (!load_models(args.models_dir, args.models_dir_given, r.models, resolved))
+        {
+            push_err(r.err_lines, "cannot read models/manifest.conf (searched CWD/models, engine-dir/models, engine-dir/../models)\n");
+            r.exit_code = EXIT_PARAM;
+            return r;
+        }
+        CliArgs resolved_args = args;
+        resolved_args.models_dir = resolved;
+        outcome = plan_run(resolved_args, r.models);
+    }
+    else
+    {
+        outcome = plan_run(args, r.models);
+    }
+    if (!outcome.ok)
+    {
+        r.exit_code = outcome.exit_code;
+        r.err_lines = outcome.err_lines;
+        return r;
+    }
+    r.plan = outcome.plan;
+    r.has_plan = true;
+    return r;
+}
+
+static void emit_plan_errors(const PlanPrep& prep)
+{
+    for (const std::string& line : prep.err_lines)
+        log_err("%s", line.c_str());
+}
+
+static const char* suffix_name(SuffixMode m)
+{
+    switch (m)
+    {
+    case SUFFIX_BOTH: return "both";
+    case SUFFIX_FOLDER: return "folder";
+    case SUFFIX_FILE: return "file";
+    case SUFFIX_NONE: return "none";
+    }
+    return "none";
+}
+
+static const char* on_exist_name(OnExistMode m)
+{
+    switch (m)
+    {
+    case ON_EXIST_REPLACE: return "replace";
+    case ON_EXIST_SKIP: return "skip";
+    case ON_EXIST_RENAME: return "rename";
+    }
+    return "replace";
+}
+
+// 计划一行 JSON（含结尾换行）：键名与 RunOptions / CliArgs / NamingSegments 字段同名
+static void emit_plan_json(const PlanPrep& prep)
+{
+    const RunPlan& p = prep.plan;
+    const RunOptions& o = p.opt;
+    const ModelInfo& mi = prep.model();
+    char scale_buf[32];
+    snprintf(scale_buf, sizeof(scale_buf), "%g", o.scale_arg);
+    std::string s = "{\"input\":\"";
+    s += json_escape(iu_to_utf8(p.inputpath));
+    s += "\",\"models_dir\":\"";
+    s += json_escape(iu_to_utf8(p.models_dir));
+    s += "\",\"model_id\":\"";
+    s += json_escape(iu_to_utf8(p.model_id));
+    s += "\",\"model\":\"";
+    s += json_escape(mi.id);
+    s += "\",\"format\":\"";
+    s += json_escape(iu_to_utf8(o.format));
+    s += "\",\"format_same\":";
+    s += o.format_same ? "true" : "false";
+    s += ",\"quality\":";
+    s += std::to_string(o.quality);
+    s += ",\"run_scale\":";
+    s += std::to_string(o.run_scale);
+    s += ",\"scale_arg\":";
+    s += scale_buf;
+    s += ",\"target_mode\":";
+    s += o.target_mode ? "true" : "false";
+    s += ",\"target_value\":";
+    s += std::to_string(o.target_value);
+    s += ",\"target_is_width\":";
+    s += o.target_is_width ? "true" : "false";
+    s += ",\"down_filter\":\"";
+    s += json_escape(iu_to_utf8(kDownFilterNames[o.down_filter]));
+    s += "\",\"tilesize_arg\":";
+    s += std::to_string(p.tilesize_arg);
+    s += ",\"gpuid_arg\":";
+    s += std::to_string(p.gpuid_arg);
+    s += ",\"denoise_level\":";
+    s += std::to_string(p.denoise_level);
+    s += ",\"denoise_auto\":";
+    s += o.denoise_auto ? "true" : "false";
+    s += ",\"verbose\":";
+    s += o.verbose ? "true" : "false";
+    s += ",\"suffix\":\"";
+    s += suffix_name(o.suffix);
+    s += "\",\"delete_input\":";
+    s += o.delete_input ? "true" : "false";
+    s += ",\"sequence\":";
+    s += o.sequence ? "true" : "false";
+    s += ",\"convert_only\":";
+    s += o.convert_only ? "true" : "false";
+    s += ",\"on_exist\":\"";
+    s += on_exist_name(o.on_exist);
+    s += "\",\"no_model\":";
+    s += o.no_model ? "true" : "false";
+    s += ",\"jpg_subsampling\":";
+    s += std::to_string(o.jpg_subsampling);
+    s += ",\"png_keep_alpha\":";
+    s += o.png_keep_alpha ? "true" : "false";
+    s += ",\"webp_lossless\":";
+    s += o.webp_lossless ? "true" : "false";
+    s += ",\"display\":\"";
+    s += json_escape(iu_to_utf8(p.naming.display));
+    s += "\",\"denoise_seg\":\"";
+    s += json_escape(iu_to_utf8(p.naming.denoise_seg));
+    s += "\",\"scale_seg\":\"";
+    s += json_escape(iu_to_utf8(p.naming.scale_seg));
+    s += "\"}\n";
+    log_out("%s", s.c_str());
+}
+
+// 引擎主体：由导出面 iu_run 包裹（异常不得逃出 DLL 边界）
+static int iu_run_impl(int argc, const wchar_t* const* argv)
+{
+    PlanPrep prep = prepare_plan(argc, argv);
+    if (prep.usage_only)
+    {
+        print_usage();
+        return EXIT_OK;
+    }
+    if (!prep.has_plan)
+    {
+        emit_plan_errors(prep);
+        if (prep.print_usage)
+            print_usage();
+        return prep.exit_code;
+    }
+
+    // ---- 执行编排：以下只消耗计划，不再解析或校验参数 ----
+    const RunPlan& plan = prep.plan;
+    const ModelInfo* mi = &prep.model();
+    const path_t& inputpath = plan.inputpath;
+    const path_t& models_dir = plan.models_dir;
+    const int denoise_level = plan.denoise_level;
+    const int tilesize_arg = plan.tilesize_arg;
+    const int gpuid_arg = plan.gpuid_arg;
+    const NamingSegments& naming = plan.naming;
+    RunOptions opt = plan.opt;
+    const path_t& format = opt.format;
+    const bool format_same = opt.format_same;
+    const SuffixMode suffix = opt.suffix;
+    const bool sequence = opt.sequence;
+    const bool delete_input = opt.delete_input;
+    const OnExistMode on_exist = opt.on_exist;
+    const bool convert_only = opt.convert_only;
+    const bool target_mode = opt.target_mode;
+    const bool denoise_auto = opt.denoise_auto;
+    const bool verbose = opt.verbose;
+    const int down_filter = opt.down_filter;
+    const std::wstring& wdisplay = naming.display;
+    const std::wstring& scale_seg = naming.scale_seg;
 
     // ---- 收集输入文件与输出路径 ----
     bool input_is_dir = path_is_directory(inputpath);
@@ -2498,7 +2795,7 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
         // 不一致 → 目录名写 nX、每个文件各自补 -nN（工单 39）
         // 关：目录名与产物名都不带任何段，逐文件档位只决定加载哪份权重、不进产物名，因此这一段不参与、
         // denoise_per_file 保持 false；开（文件）也要它，跑前撞车检查要用全批一致的档位段
-        std::wstring dir_denoise_seg = denoise_seg;
+        std::wstring dir_denoise_seg = naming.denoise_seg;
         probed_levels.assign(found.size(), -1);
         // 工单 71：AUTO 探测的格式参数用**本文件**的编码器（`-f same` 时跟随输入），
         // 与 run_files 的 alpha 口径一致（探测只影响 alpha 是否拍平，估计器只看 RGB）
@@ -2780,6 +3077,37 @@ IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_li
     {
         log_err("internal error: unknown exception\n");
         return EXIT_INFER;
+    }
+}
+
+// 只读计划查询面：与 iu_run 共用同一份解析、校验与计划（见 prepare_plan），
+// 不进入执行编排；异常不得逃出 DLL 边界。
+IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user)
+{
+    g_out_cb = out_cb;
+    g_err_cb = err_cb;
+    g_user = user;
+    try
+    {
+        const PlanPrep prep = prepare_plan(argc, argv);
+        if (prep.usage_only)
+        {
+            print_usage();
+            return EXIT_OK;
+        }
+        if (!prep.has_plan)
+        {
+            emit_plan_errors(prep);
+            if (prep.print_usage)
+                print_usage();
+            return prep.exit_code;
+        }
+        emit_plan_json(prep);
+        return EXIT_OK;
+    }
+    catch (...)
+    {
+        return EXIT_PARAM;
     }
 }
 

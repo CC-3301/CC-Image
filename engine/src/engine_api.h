@@ -36,4 +36,9 @@ IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_li
 // 非线程安全：与 iu_run 串行调用。
 IU_API int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user);
 
+// 只读计划查询面：与 iu_run 走同一段 argv 解析、校验与计划（需要模型时读取 manifest.conf），
+// 不加载模型权重、不探测 GPU、不读写图像文件；成功返回 0 并经 out_cb 输出一行 UTF-8 JSON 计划；
+// 参数错误返回 1 并经 err_cb 输出与 iu_run 相同的错误行。
+IU_API int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user);
+
 #endif // IU_ENGINE_API_H
