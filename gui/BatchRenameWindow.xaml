@@ -98,8 +98,8 @@
                 <Button x:Name="AddButton" Content="添加" Width="68" Height="28" Click="OnAdd">
                     <Button.ContextMenu>
                         <ContextMenu>
-                            <MenuItem Header="添加文件…" Click="OnAddFiles"/>
-                            <MenuItem Header="添加文件夹…" Click="OnAddFolder"/>
+                            <MenuItem Header="添加文件" Click="OnAddFiles"/>
+                            <MenuItem Header="添加文件夹" Click="OnAddFolder"/>
                         </ContextMenu>
                     </Button.ContextMenu>
                 </Button>
