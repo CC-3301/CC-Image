@@ -4,8 +4,12 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using Microsoft.Win32;
 
 namespace ImageUpscaleGui;
 
@@ -75,11 +79,19 @@ public partial class BatchRenameWindow : Window
     private readonly Dictionary<string, TextBlock> _tabTitles = new(StringComparer.Ordinal);
     private string _activeTab = BatchRenameEvaluator.TabReplace;
 
-    // 页签拖动
+    // 页签拖动：按住页签实时跟随指针，越线时相邻页签缓动让位
     private string _dragTabId;
     private Border _dragBorder;
     private Point _dragStart;
     private bool _draggingTab;
+    private int _dragFrom;
+    private int _dragTo;
+    private double _dragGrabOffset;
+    private double _dragLayoutLeft;
+    private double _dragStep;
+    private List<FrameworkElement> _dragTabs;
+    private double[] _dragCenters;
+    private TranslateTransform _dragTransform;
 
     // 批量重命名规则的唯一持有对象：界面改动同步进它，关闭时整块落盘
     private BatchRenameRules _rules = new();
@@ -254,6 +266,7 @@ public partial class BatchRenameWindow : Window
                 Margin = new Thickness(0, 6, 2, 0),
                 Tag = id,
                 Cursor = Cursors.Hand,
+                RenderTransform = new TranslateTransform(),
             };
             border.MouseLeftButtonDown += OnTabMouseLeftButtonDown;
             TabBar.Children.Add(border);
@@ -295,14 +308,86 @@ public partial class BatchRenameWindow : Window
 
     private void OnTabBarMouseMove(object sender, MouseEventArgs e)
     {
-        if (_dragTabId == null || _draggingTab || e.LeftButton != MouseButtonState.Pressed)
+        if (_dragTabId == null || e.LeftButton != MouseButtonState.Pressed)
             return;
         var pos = e.GetPosition(TabBar);
-        if (Math.Abs(pos.X - _dragStart.X) > SystemParameters.MinimumHorizontalDragDistance
-            || Math.Abs(pos.Y - _dragStart.Y) > SystemParameters.MinimumVerticalDragDistance)
+        if (!_draggingTab)
         {
-            _draggingTab = true;
-            _dragBorder.Opacity = 0.4;
+            if (Math.Abs(pos.X - _dragStart.X) <= SystemParameters.MinimumHorizontalDragDistance
+                && Math.Abs(pos.Y - _dragStart.Y) <= SystemParameters.MinimumVerticalDragDistance)
+                return;
+            BeginTabDrag();
+        }
+        MoveTabDrag(pos.X);
+    }
+
+    private void BeginTabDrag()
+    {
+        _dragFrom = _tabOrder.IndexOf(_dragTabId);
+        if (_dragFrom < 0 || _dragBorder == null)
+            return;
+        _draggingTab = true;
+        _dragTo = _dragFrom;
+        _dragTabs = TabBar.Children.OfType<FrameworkElement>().ToList();
+        _dragCenters = _dragTabs.Select(t =>
+        {
+            var slot = LayoutInformation.GetLayoutSlot(t);
+            return slot.X + slot.Width / 2;
+        }).ToArray();
+        _dragLayoutLeft = LayoutInformation.GetLayoutSlot(_dragBorder).Left;
+        _dragStep = _dragBorder.ActualWidth + _dragBorder.Margin.Left + _dragBorder.Margin.Right;
+        _dragGrabOffset = _dragStart.X - _dragLayoutLeft;
+        _dragTransform = (TranslateTransform)_dragBorder.RenderTransform;
+        _dragBorder.Opacity = 0.92;
+        _dragBorder.Effect = new DropShadowEffect { BlurRadius = 12, ShadowDepth = 3, Direction = 270, Opacity = 0.35 };
+        Panel.SetZIndex(_dragBorder, 20);
+    }
+
+    private void MoveTabDrag(double pointerX)
+    {
+        if (_dragTransform == null || _dragBorder == null)
+            return;
+        var desiredLeft = pointerX - _dragGrabOffset;
+        _dragTransform.X = desiredLeft - _dragLayoutLeft;
+
+        var visualCenter = desiredLeft + _dragBorder.ActualWidth / 2;
+        var newTo = 0;
+        for (var i = 0; i < _dragCenters.Length; i++)
+        {
+            if (i == _dragFrom)
+                continue;
+            if (visualCenter > _dragCenters[i])
+                newTo++;
+        }
+        if (newTo == _dragTo)
+            return;
+        _dragTo = newTo;
+        ApplyTabShifts();
+    }
+
+    // 相邻页签让位：被拖起页签越过的页签按拖动步长平移，其余回位，统一约 0.2s 缓动
+    private void ApplyTabShifts()
+    {
+        if (_dragTabs == null)
+            return;
+        for (var i = 0; i < _dragTabs.Count; i++)
+        {
+            if (i == _dragFrom)
+                continue;
+            var shift = 0.0;
+            if (_dragTo > _dragFrom && i > _dragFrom && i <= _dragTo)
+                shift = -_dragStep;
+            else if (_dragTo < _dragFrom && i >= _dragTo && i < _dragFrom)
+                shift = _dragStep;
+            if (_dragTabs[i].RenderTransform is TranslateTransform tr)
+            {
+                tr.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation
+                {
+                    To = shift,
+                    Duration = TimeSpan.FromMilliseconds(200),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                });
+            }
         }
     }
 
@@ -312,31 +397,36 @@ public partial class BatchRenameWindow : Window
             return;
         var id = _dragTabId;
         var dragged = _draggingTab;
+        var from = _dragFrom;
+        var to = _dragTo;
+        var oldLeft = dragged && _dragBorder?.RenderTransform is TranslateTransform oldTr
+            ? LayoutInformation.GetLayoutSlot(_dragBorder).Left + oldTr.X
+            : 0;
         ResetTabDrag();
         TabBar.ReleaseMouseCapture();
         if (dragged)
         {
-            // 按松手位置在所有页签的中心点中找到插入下标，再把页签移到该处
-            var x = e.GetPosition(TabBar).X;
-            var insertAt = TabBar.Children.Count;
-            for (var i = 0; i < TabBar.Children.Count; i++)
+            if (to != from)
             {
-                if (TabBar.Children[i] is not FrameworkElement element)
-                    continue;
-                var left = element.TranslatePoint(new Point(0, 0), TabBar).X;
-                if (x < left + element.ActualWidth / 2)
-                {
-                    insertAt = i;
-                    break;
-                }
+                _tabOrder.RemoveAt(from);
+                _tabOrder.Insert(Math.Clamp(to, 0, _tabOrder.Count), id);
             }
-            var from = _tabOrder.IndexOf(id);
-            _tabOrder.RemoveAt(from);
-            if (insertAt > from)
-                insertAt--;
-            _tabOrder.Insert(Math.Clamp(insertAt, 0, _tabOrder.Count), id);
             RenderTabs();
-                RefreshView();
+            RefreshView();
+            // 拖起的页签从松手位置滑入最终槽位
+            var newBorder = TabBar.Children.OfType<Border>().FirstOrDefault(b => (string)b.Tag == id);
+            if (newBorder?.RenderTransform is TranslateTransform newTr)
+            {
+                TabBar.UpdateLayout();
+                var newLeft = LayoutInformation.GetLayoutSlot(newBorder).Left;
+                newTr.X = oldLeft - newLeft;
+                newTr.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation
+                {
+                    To = 0,
+                    Duration = TimeSpan.FromMilliseconds(200),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                });
+            }
         }
         else if (_activeTab != id)
         {
@@ -351,8 +441,26 @@ public partial class BatchRenameWindow : Window
 
     private void ResetTabDrag()
     {
+        if (_dragTabs != null)
+        {
+            foreach (var tab in _dragTabs)
+            {
+                if (tab.RenderTransform is TranslateTransform tr)
+                {
+                    tr.BeginAnimation(TranslateTransform.XProperty, null);
+                    tr.X = 0;
+                }
+            }
+            _dragTabs = null;
+            _dragCenters = null;
+        }
         if (_dragBorder != null)
+        {
             _dragBorder.Opacity = 1;
+            _dragBorder.Effect = null;
+            Panel.SetZIndex(_dragBorder, 0);
+        }
+        _dragTransform = null;
         _dragTabId = null;
         _dragBorder = null;
         _draggingTab = false;
@@ -592,7 +700,6 @@ public partial class BatchRenameWindow : Window
             });
         }
         FileList.ItemsSource = rows;
-        EmptyHint.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateInteraction();
     }
 
@@ -681,12 +788,33 @@ public partial class BatchRenameWindow : Window
 
     private void OnSortByPath(object sender, RoutedEventArgs e) => ToggleSort(SortColumn.Path);
 
-    // 「添加」直接弹出选择窗口，选中项原样交给 AddPaths 展开文件夹
+    // 「添加」弹出菜单，再按所选调用系统文件选择框或系统文件夹选择框
     private void OnAdd(object sender, RoutedEventArgs e)
     {
-        var dlg = new AddPickerWindow { Owner = this };
-        if (dlg.ShowDialog() == true && dlg.SelectedPaths != null)
-            AddPaths(dlg.SelectedPaths);
+        if (AddButton.ContextMenu == null)
+            return;
+        AddButton.ContextMenu.PlacementTarget = AddButton;
+        AddButton.ContextMenu.Placement = PlacementMode.Bottom;
+        AddButton.ContextMenu.IsOpen = true;
+    }
+
+    private void OnAddFiles(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "添加文件",
+            Multiselect = true,
+            Filter = "所有文件 (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) == true)
+            AddPaths(dlg.FileNames);
+    }
+
+    private void OnAddFolder(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = "添加文件夹" };
+        if (dlg.ShowDialog(this) == true)
+            AddPaths(new[] { dlg.FolderName });
     }
 
     private void OnClear(object sender, RoutedEventArgs e)
