@@ -1,0 +1,121 @@
+<Window x:Class="ImageUpscaleGui.BatchRenameWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="批量重命名" Width="880" Height="600" MinWidth="640" MinHeight="420"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize" ShowInTaskbar="False"
+        AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" PreviewDragLeave="OnDragLeave"
+        Deactivated="OnDeactivated">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <!-- 列头按钮：外观像表头，可点击切换排序 -->
+        <Style x:Key="ColumnHeaderButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Padding" Value="10,0,0,0"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <!-- 规则页签与规则面板区（规则尚未实现，预留位置） -->
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部工具行：左侧添加、清空、撤销；右侧执行重命名 -->
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                <Button x:Name="AddButton" Content="添加" Width="68" Height="28" Click="OnAdd"/>
+                <Button x:Name="ClearButton" Content="清空" Width="68" Height="28" Margin="8,0,0,0" Click="OnClear"/>
+                <Button x:Name="UndoButton" Content="撤销" Width="68" Height="28" Margin="8,0,0,0" IsEnabled="False"/>
+            </StackPanel>
+            <Button x:Name="ExecuteButton" Grid.Column="2" Content="执行重命名" MinWidth="96" Height="28"
+                    IsEnabled="False" Click="OnExecute"/>
+        </Grid>
+
+        <!-- 规则页签与规则面板预留区 -->
+        <Grid Grid.Row="1"/>
+
+        <!-- 文件列表：三列（名称 / 新名称 / 路径） -->
+        <Grid Grid.Row="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Background="#F2F2F2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="180"/>
+                    <ColumnDefinition Width="180"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="NameHeader" Grid.Column="0" Content="名称"
+                        Style="{StaticResource ColumnHeaderButton}" Click="OnSortByName"/>
+                <Button x:Name="NewNameHeader" Grid.Column="1" Content="新名称"
+                        Style="{StaticResource ColumnHeaderButton}" Click="OnSortByNewName"/>
+                <Button x:Name="PathHeader" Grid.Column="2" Content="路径"
+                        Style="{StaticResource ColumnHeaderButton}" Click="OnSortByPath"/>
+            </Grid>
+            <Grid Grid.Row="1">
+                <ListView x:Name="FileList" Background="White" BorderBrush="#FFCCCCCC" BorderThickness="1"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Padding" Value="0"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Height="24">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="180"/>
+                                    <ColumnDefinition Width="180"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding Name}" Margin="10,0,6,0"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Name}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding NewName}" Margin="10,0,6,0"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding NewName}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Directory}" Margin="10,0,6,0"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Directory}"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock x:Name="EmptyHint" Text="列表为空" Foreground="#888888"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsHitTestVisible="False" Visibility="Collapsed"/>
+            </Grid>
+        </Grid>
+
+        <!-- 底部状态栏：信息类为灰底灰字 -->
+        <Border Grid.Row="3" Background="#E8E8E8" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0"
+                Padding="10,5" Margin="0,8,0,0">
+            <TextBlock x:Name="StatusText" Text="就绪" Foreground="#333333" FontSize="12"/>
+        </Border>
+
+        <!-- 拖拽悬停遮罩：文件拖到窗口上方未松手时覆盖整个内容区 -->
+        <Grid x:Name="DropOverlay" Grid.RowSpan="4" Background="#99000000"
+              Visibility="Collapsed" IsHitTestVisible="False">
+            <TextBlock Text="松开以加入文件列表" Foreground="White" FontSize="20"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+    </Grid>
+</Window>
