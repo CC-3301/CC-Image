@@ -3,7 +3,7 @@
 # 移植适配：realcugan.cpp / realesrgan.cpp → 本引擎约定（RGB 原生、CPU 路径、新版 ncnn 兼容）
 import re
 
-BASE = r"D:/Pi-Project/Image-Upscale/engine/src"
+BASE = r"D:/Projects/CC-Image/engine/src"
 
 
 def sub(path, pattern, repl, flags=re.MULTILINE):

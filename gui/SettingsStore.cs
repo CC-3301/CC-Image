@@ -1,7 +1,7 @@
 using System.IO;
 using System.Text;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // ---- 工单 14：setting.ini 读写（exe 同目录，Windows ini 风格，对齐 waifu2x-caffe） ----
 public class SettingsStore

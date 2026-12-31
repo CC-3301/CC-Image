@@ -22,7 +22,7 @@ ADR-0001 把引擎交付为独立 exe（GUI 以子进程调用），CLI 能力�
   另导出取消请求 `void iu_request_cancel(void)`（见 ADR 0004）与只读模型清单查询 `int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user)`（每个模型一行 UTF-8 JSON，含 `denoiseLevels` 与 `denoiseAuto` 字段）。另导出只读运行计划查询 `int iu_plan_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, iu_event_cb event_cb, void* user)` 与带结构化事件的运行 `int iu_run_events(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, iu_event_cb event_cb, void* user)`：结果行由固定字段事件承载（字段与错误码清单见 `engine/src/engine_api.h`），其余人读输出仍走行回调，`iu_run` 的行协议与退出码保持不变。
 - GUI（`CC-Image.exe`）经 P/Invoke 进程内调用；models 目录由 GUI 定位并显式传 `--models-dir`（models 定位单一定义来源）。
 - 发布形态：自包含单文件 `CC-Image.exe`（`iu_engine.dll` 以 Content 进单文件包，`IncludeNativeLibrariesForSelfExtract` 使其在首次启动解压至 `%TEMP%\.net` 后加载）+ `models/` + 许可文档；打包脚本守卫包根不得出现散装 dll/pdb。
-- 另构建 CLI 薄壳 `image-upscale.exe`（仅控制台回调 + `SetConsoleOutputCP`），**不随发布分发**，专作自动化测试缝（tests/ 的 `IU_ENGINE`）。
+- 另构建 CLI 薄壳 `cc-image.exe`（仅控制台回调 + `SetConsoleOutputCP`），**不随发布分发**，专作自动化测试缝（tests/ 的 `IU_ENGINE`）。
 
 ## Consequences
 

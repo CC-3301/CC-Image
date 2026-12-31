@@ -10,9 +10,9 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parent.parent
 
-# 引擎产物名按平台区分：Windows 是 image-upscale.exe + iu_engine.dll，
+# 引擎产物名按平台区分：Windows 是 cc-image.exe + iu_engine.dll，
 # Linux 是无后缀可执行文件 + libiu_engine.so
-ENGINE_EXE = "image-upscale.exe" if os.name == "nt" else "image-upscale"
+ENGINE_EXE = "cc-image.exe" if os.name == "nt" else "cc-image"
 ENGINE_LIB = "iu_engine.dll" if os.name == "nt" else "libiu_engine.so"
 
 

@@ -40,7 +40,7 @@ def plan(args):
     cb_ev = LINE_CB(on_event)
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
-    argv = (ctypes.c_wchar_p * (len(args) + 1))("ImageUpscale", *[str(a) for a in args])
+    argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
     rc = lib.iu_plan_run(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, out_lines, err_lines, events
 
@@ -169,7 +169,7 @@ def test_invalid_args_error_text(args, expected, expected_code):
 def test_usage_follows_param_errors():
     for args in (["-m", "full"], ["-i", "in.png", "--bogus"]):
         _, out = err_text(args)
-        assert out.startswith("Usage: image-upscale -i input-path [options]...\n")
+        assert out.startswith("Usage: cc-image -i input-path [options]...\n")
     # 取值非法只在 stderr 报错，不附用法
     _, out = err_text(["-i", "in.png", "-q", "101"])
     assert out == ""
@@ -181,7 +181,7 @@ def test_help_prints_usage_and_exits_ok():
     assert rc == 0
     assert err == []
     assert events == []
-    assert out[0].startswith("Usage: image-upscale -i input-path [options]...\n")
+    assert out[0].startswith("Usage: cc-image -i input-path [options]...\n")
 
 
 @needs_dll

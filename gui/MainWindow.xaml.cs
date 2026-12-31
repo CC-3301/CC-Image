@@ -11,7 +11,7 @@ using System.Windows.Threading;
 using System.ComponentModel;
 using Microsoft.Win32;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 输入列表的一项：一个文件或一个文件夹（文件夹不展开，内部由引擎递归处理）
 public class InputItem
@@ -72,7 +72,7 @@ public partial class MainWindow : Window
         _dropOverlayGuard.Tick += OnDropOverlayGuardTick;
         // 工单 31：标题带版本号（唯一来源 csproj <Version>，发版只改一处）
         var ver = typeof(MainWindow).Assembly.GetName().Version;
-        Title = $"ImageUpscale 图像超分工具 v{ver?.ToString(3) ?? "?"}";
+        Title = $"CC-Image v{ver?.ToString(3) ?? "?"}";
         // 工单 32：窗口/任务栏图标（exe 文件图标见 csproj ApplicationIcon，同一资源）
         Icon = BitmapFrame.Create(new Uri("pack://application:,,,/assets/app.ico", UriKind.Absolute));
         // 工单 25/37：几何恢复必须在显示之前（Loaded 时窗口已渲染，先闪默认位再跳走）；
@@ -128,7 +128,7 @@ public partial class MainWindow : Window
         // 工单 27：引擎为进程内 iu_engine.dll；models 目录由 GUI 定位（单一定义来源），显式传参
         if (!LocateModels(out _modelsDir))
         {
-            Log("错误：未找到 models 目录（应与 ImageUpscale.exe 同目录，开发布局在仓库根）");
+            Log("错误：未找到 models 目录（应与 CC-Image.exe 同目录，开发布局在仓库根）");
             StartButton.IsEnabled = false;
             return;
         }
@@ -228,7 +228,7 @@ public partial class MainWindow : Window
     }
 
     // 工单 27：models 目录由 GUI 定位（单一定义来源），随后显式传 --models-dir 给引擎
-    // dist 布局：models 与 ImageUpscale.exe 同目录；开发布局：从 bin 输出向上回溯至仓库根
+    // dist 布局：models 与 CC-Image.exe 同目录；开发布局：从 bin 输出向上回溯至仓库根
     private static bool LocateModels(out string modelsDir)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -890,7 +890,7 @@ public static class EngineClient
         });
 
         var argv = new string[args.Length + 1];
-        argv[0] = "ImageUpscale"; // 占位，引擎解析从 argv[1] 开始
+        argv[0] = "CC-Image"; // 占位，引擎解析从 argv[1] 开始
         Array.Copy(args, 0, argv, 1, args.Length);
 
         try
@@ -899,7 +899,7 @@ public static class EngineClient
         }
         catch (DllNotFoundException)
         {
-            onStderrLine("错误：未找到 iu_engine.dll（应与 ImageUpscale.exe 同目录分发）");
+            onStderrLine("错误：未找到 iu_engine.dll（应与 CC-Image.exe 同目录分发）");
             return -1;
         }
         catch (EntryPointNotFoundException)
@@ -920,7 +920,7 @@ public static class EngineClient
         });
 
         var argv = new string[args.Length + 1];
-        argv[0] = "ImageUpscale"; // 占位，引擎解析从 argv[1] 开始
+        argv[0] = "CC-Image"; // 占位，引擎解析从 argv[1] 开始
         Array.Copy(args, 0, argv, 1, args.Length);
 
         try

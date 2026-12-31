@@ -7,7 +7,7 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-project(image-upscale)
+project(cc-image)
 
 set(CMAKE_CXX_STANDARD 17)
 
@@ -291,24 +291,24 @@ target_compile_options(iu_engine PRIVATE
 )
 
 # ---- 测试缝 CLI 薄壳（工单 27）：仅自动化测试用，不随发布分发 ----
-add_executable(image-upscale
+add_executable(cc-image
     engine/src/main.cpp
 )
 
-target_include_directories(image-upscale PRIVATE
+target_include_directories(cc-image PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/src
 )
 
-target_compile_options(image-upscale PRIVATE
+target_compile_options(cc-image PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/utf-8>
 )
 
 option(IU_ENABLE_ASAN "对本项目两个目标启用 AddressSanitizer（不含 third_party）" OFF)
 if(IU_ENABLE_ASAN)
     # 必须用 target_* 形式：add_compile_options / add_link_options 只影响其之后创建的目标，
-    # 而 iu_engine 与 image-upscale 都在本块之前就已创建（原实现等于开关空转）
+    # 而 iu_engine 与 cc-image 都在本块之前就已创建（原实现等于开关空转）
     # 注意：ASAN 与静态 CRT（/MT）不兼容，需要时另行调整
-    foreach(_iu_tgt iu_engine image-upscale)
+    foreach(_iu_tgt iu_engine cc-image)
         target_compile_options(${_iu_tgt} PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/fsanitize=address>
             $<$<CXX_COMPILER_ID:GNU,Clang>:-fsanitize=address>)
@@ -328,6 +328,6 @@ target_link_libraries(iu_engine PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:shlwapi>
 )
 
-target_link_libraries(image-upscale PRIVATE
+target_link_libraries(cc-image PRIVATE
     iu_engine
 )

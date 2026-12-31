@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 假引擎适配器：按脚本喂事件/行并返回预设退出码，记录收到的参数与取消请求
 internal sealed class FakeEngineAdapter : IEngineAdapter

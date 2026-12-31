@@ -1,9 +1,9 @@
 <!-- 工单 31：Title 运行时以 csproj 版本号重设，此处为设计器回退值 -->
 <!-- 默认高度 734、最小高度 644；默认宽度 1200、最小宽度 1000（右栏输入列表固定宽 260） -->
-<Window x:Class="ImageUpscaleGui.MainWindow"
+<Window x:Class="CcImageGui.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ImageUpscale 图像超分" Height="734" Width="1200"
+        Title="CC-Image" Height="734" Width="1200"
         MinWidth="1000" MinHeight="644"
         AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" PreviewDragLeave="OnDragLeave"
         Closing="OnClosing"

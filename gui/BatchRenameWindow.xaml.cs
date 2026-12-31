@@ -12,7 +12,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using Microsoft.Win32;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 文件列表的底层一行：名称含扩展名，路径列显示所在目录；执行改名后名称与路径同步更新
 public sealed class BatchRenameItem

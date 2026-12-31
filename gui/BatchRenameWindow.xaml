@@ -1,4 +1,4 @@
-<Window x:Class="ImageUpscaleGui.BatchRenameWindow"
+<Window x:Class="CcImageGui.BatchRenameWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="批量重命名" Width="880" Height="600" MinWidth="640" MinHeight="420"

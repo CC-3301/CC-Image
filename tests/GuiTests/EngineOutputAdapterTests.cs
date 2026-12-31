@@ -1,6 +1,6 @@
 using Xunit;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 行协议/事件解析：结构化事件与引擎原始行 → 界面更新；退出码 → 界面文案
 public class EngineOutputAdapterTests

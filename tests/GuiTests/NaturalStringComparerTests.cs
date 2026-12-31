@@ -1,7 +1,7 @@
 using System.Linq;
 using Xunit;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 自然排序：数字按数值、字母不分大小写、中文按拼音
 public class NaturalStringComparerTests

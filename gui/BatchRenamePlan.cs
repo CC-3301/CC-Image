@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 重命名计划里一行的处置：不改、直接改名、仅大小写不同的绕道改名、先移入回收站再改名
 public enum BatchRenameAction

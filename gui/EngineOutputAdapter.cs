@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 引擎事件/退出码 → 界面状态：事件字段翻译、进度与 ETA 计算、退出码文案集中在此，不引用 WPF 控件。
 internal sealed class EngineLineUpdate

@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Xunit;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 降噪档位记忆：档位齐备（AUTO）的模型共用全局槽，档位不齐但支持降噪的模型用独立槽，不支持降噪的无槽
 public class DenoiseMemoryTests

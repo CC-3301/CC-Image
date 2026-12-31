@@ -1,6 +1,6 @@
 """引擎动态库的 P/Invoke 面冒烟（ctypes 直调，锁住 GUI 依赖的导出契约）
 
-GUI（ImageUpscale.exe）经 DllImport 调用 iu_run_events(argc, argv, out_cb, err_cb, event_cb, user)；
+GUI（CC-Image.exe）经 DllImport 调用 iu_run_events(argc, argv, out_cb, err_cb, event_cb, user)；
 本测试用同一签名直调，验证退出码、结构化事件字段与产物落盘。
 """
 import ctypes
@@ -45,7 +45,7 @@ def run_dll(args):
     cb_ev = LINE_CB(on_event)
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
-    argv = (ctypes.c_wchar_p * (len(args) + 1))("ImageUpscale", *[str(a) for a in args])
+    argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
     rc = lib.iu_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, events, out_lines, err_lines
 

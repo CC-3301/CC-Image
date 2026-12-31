@@ -1,4 +1,4 @@
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 一次任务参数拼装所需的界面设置快照（不含 WPF 控件）
 internal sealed class EngineArgsRequest

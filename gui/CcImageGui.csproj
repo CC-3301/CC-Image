@@ -6,8 +6,8 @@
     <UseWPF>true</UseWPF>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>ImageUpscale</AssemblyName>
-    <RootNamespace>ImageUpscaleGui</RootNamespace>
+    <AssemblyName>CC-Image</AssemblyName>
+    <RootNamespace>CcImageGui</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- 工单 31：版本号唯一来源；GUI 标题运行时读取 -->
     <Version>0.3.9</Version>

@@ -1,4 +1,4 @@
-// image-upscale 引擎 CLI 薄壳（工单 27）
+// cc-image 引擎 CLI 薄壳（工单 27）
 // 核心逻辑已全部移入 iu_engine 动态库（engine_core.cpp，导出 iu_run）；
 // 本 exe 仅保留控制台入口，作为自动化测试缝（tests/ 的 IU_ENGINE）存在，不再随发布分发。
 // 行输出经回调打回控制台，字节流与重构前完全一致（工单 17 的 UTF-8 语义不变）。

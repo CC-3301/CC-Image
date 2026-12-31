@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 撤销记录：只存最近一次执行成功改名的映射
 public sealed class BatchRenameUndoEntry

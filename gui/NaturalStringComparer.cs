@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 自然排序比较器：数字按大小、字母不分大小写、中文按拼音（zh-CN 文化）
 internal sealed class NaturalStringComparer : IComparer<string>

@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using Xunit;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 参数拼装：界面设置 → 引擎 argv 顺序与取值；以及降噪档位、下拉 token 的映射规则
 public class EngineArgsTests

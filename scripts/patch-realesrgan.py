@@ -3,9 +3,9 @@
 # realesrgan.cpp: .spv.hex.h（构建期 SPIRV）→ 运行时编译（幂等版）
 import re
 
-P = r"D:/Pi-Project/Image-Upscale/engine/src/realesrgan.cpp"
-H = r"D:/Pi-Project/Image-Upscale/engine/src/realesrgan.h"
-M = r"D:/Pi-Project/Image-Upscale/engine/src/main.cpp"
+P = r"D:/Projects/CC-Image/engine/src/realesrgan.cpp"
+H = r"D:/Projects/CC-Image/engine/src/realesrgan.h"
+M = r"D:/Projects/CC-Image/engine/src/main.cpp"
 
 with open(P, "r", encoding="utf-8", newline="") as f:
     text = f.read()

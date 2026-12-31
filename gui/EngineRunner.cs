@@ -1,6 +1,6 @@
 using System.Threading.Tasks;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 引擎运行编排的界面回调面：窗口实现并更新控件；ApplyUpdate 在引擎回调线程上调用，窗口自行切回 UI 线程
 internal interface IEngineRunView

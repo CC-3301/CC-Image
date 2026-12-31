@@ -1,4 +1,4 @@
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 public class ModelEntry
 {

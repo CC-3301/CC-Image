@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 批量重命名窗口的规则与持久化：字段、默认值、setting.ini 读写与校验只在此处维护
 public sealed class BatchRenameRules

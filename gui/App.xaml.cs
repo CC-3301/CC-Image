@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 public partial class App : Application
 {

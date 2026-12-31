@@ -97,7 +97,7 @@ static void log_err(const char* fmt, ...)
 
 static void print_usage()
 {
-    log_out("Usage: image-upscale -i input-path [options]...\n\n");
+    log_out("Usage: cc-image -i input-path [options]...\n\n");
     log_out("  -i input-path        input image (jpg/jpeg/png/webp) or directory\n");
     log_out("  -m model-id          model id from models/manifest.conf, or 'none' for interpolation-only resize (default: waifu2x_upconv_7_art)\n");
     log_out("  -s scale             ratio mode: native scale of the model (default: 2.0)\n");

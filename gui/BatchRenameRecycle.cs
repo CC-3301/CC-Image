@@ -5,7 +5,7 @@ using System.Text;
 using Microsoft.VisualBasic.FileIO;
 using Microsoft.Win32;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 批量重命名「用新名称覆盖文件」：判断目标能否移入回收站、把目标文件移入回收站
 internal static class BatchRenameRecycle

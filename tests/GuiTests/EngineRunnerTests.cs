@@ -2,7 +2,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 引擎任务编排（启动、取消、汇总三条路径）：窗口只经 IEngineAdapter 调引擎，测试用假适配器注入事件流
 public class EngineRunnerTests

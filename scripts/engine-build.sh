@@ -35,4 +35,4 @@ echo "=== configure (ninja, forced layer flags) ==="
 echo "=== build ==="
 "$CMAKE" --build "$BUILD_DIR" --parallel
 
-echo "[engine-build] done: $BUILD_DIR/image-upscale"
+echo "[engine-build] done: $BUILD_DIR/cc-image"

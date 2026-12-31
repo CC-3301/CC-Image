@@ -42,7 +42,7 @@ def run_events(args):
     cb_ev = LINE_CB(on_event)
     cb_out = LINE_CB(on_out)
     cb_err = LINE_CB(on_err)
-    argv = (ctypes.c_wchar_p * (len(args) + 1))("ImageUpscale", *[str(a) for a in args])
+    argv = (ctypes.c_wchar_p * (len(args) + 1))("CC-Image", *[str(a) for a in args])
     rc = lib.iu_run_events(len(argv), argv, cb_out, cb_err, cb_ev, None)
     return rc, events, out_lines, err_lines
 

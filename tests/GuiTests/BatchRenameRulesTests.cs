@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text;
 using Xunit;
 
-namespace ImageUpscaleGui.Tests;
+namespace CcImageGui.Tests;
 
 // 批量重命名规则：页签顺序、各类规则叠加（含整体大小写与扩展名）、校验与撞名、设置读写
 public class BatchRenameRulesTests

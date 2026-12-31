@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 批量重命名的路径归一化与扩展前缀：统一走 System.IO，超长路径加 \\?\ 前缀；界面显示与去重保留普通完整路径
 internal static class BatchRenamePath

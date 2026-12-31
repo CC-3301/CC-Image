@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 // 引擎结构化事件（kind 与字段名同 engine_api.h 的事件 JSON）
 public sealed class EngineEvent

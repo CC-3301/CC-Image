@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 
-namespace ImageUpscaleGui;
+namespace CcImageGui;
 
 public partial class FormatConvertSettingsWindow : Window
 {
