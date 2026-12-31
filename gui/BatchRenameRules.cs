@@ -41,14 +41,7 @@ public sealed class BatchRenameInput
     public string Directory;
 }
 
-// 预览结果：新名称与错误原因（Error 为 null 表示合格）
-public sealed class BatchRenamePreview
-{
-    public string NewName;
-    public string Error;
-}
-
-// 批量重命名的规则叠加与校验：只算名称，不碰界面与磁盘写入
+// 批量重命名的规则叠加与校验：产出逐行处置的重命名计划，不碰界面
 internal static class BatchRenameEvaluator
 {
     internal const string TabReplace = "replace";
@@ -99,8 +92,8 @@ internal static class BatchRenameEvaluator
         }
     }
 
-    // 按页签当前顺序叠加已勾选页签的规则，返回每行新名称与不合格原因（与 rows 同序）
-    internal static List<BatchRenamePreview> Compute(
+    // 按页签当前顺序叠加已勾选页签的规则，生成重命名计划（与 rows 同序）
+    internal static BatchRenamePlan BuildPlan(
         IReadOnlyList<BatchRenameInput> rows,
         IReadOnlyList<string> tabOrder,
         IReadOnlyDictionary<string, bool> tabEnabled,
@@ -128,7 +121,7 @@ internal static class BatchRenameEvaluator
             }
         }
 
-        var result = new List<BatchRenamePreview>(rows.Count);
+        var plan = new BatchRenamePlan();
         for (var i = 0; i < rows.Count; i++)
         {
             SplitName(rows[i].Name, out var stem, out var extension);
@@ -159,65 +152,83 @@ internal static class BatchRenameEvaluator
                 else if (IsIllegalName(newName))
                     errors.Add("含非法字符");
             }
-            result.Add(new BatchRenamePreview
+            var step = new BatchRenamePlanStep
             {
+                Directory = rows[i].Directory,
+                OldName = rows[i].Name,
                 NewName = newName,
                 Error = errors.Count > 0 ? string.Join("；", errors) : null,
-            });
+            };
+            // 合格且新名与原名不同才安排改名处置；仅大小写不同走绕道
+            if (step.Error == null && !string.Equals(newName, rows[i].Name, StringComparison.Ordinal))
+                step.Action = string.Equals(newName, rows[i].Name, StringComparison.OrdinalIgnoreCase)
+                    ? BatchRenameAction.RenameCaseOnly
+                    : BatchRenameAction.Rename;
+            plan.Steps.Add(step);
         }
 
-        CheckTargets(rows, result, rules);
-        return result;
+        CheckTargets(plan, rules);
+        return plan;
     }
 
     // 同批撞名、列表中另一项原名、磁盘上目标已存在；覆盖开关只放开磁盘上不在本次列表中的同名文件
-    private static void CheckTargets(IReadOnlyList<BatchRenameInput> rows, List<BatchRenamePreview> result, BatchRenameRules rules)
+    private static void CheckTargets(BatchRenamePlan plan, BatchRenameRules rules)
     {
+        var steps = plan.Steps;
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < rows.Count; i++)
+        for (var i = 0; i < steps.Count; i++)
         {
-            originals.Add(PathKey(rows[i].Directory, rows[i].Name));
-            var key = PathKey(rows[i].Directory, result[i].NewName);
+            originals.Add(PathKey(steps[i].Directory, steps[i].OldName));
+            var key = PathKey(steps[i].Directory, steps[i].NewName);
             counts[key] = counts.TryGetValue(key, out var c) ? c + 1 : 1;
         }
 
-        for (var i = 0; i < rows.Count; i++)
+        for (var i = 0; i < steps.Count; i++)
         {
-            var preview = result[i];
-            if (preview.Error != null)
+            var step = steps[i];
+            if (step.Error != null)
                 continue;
-            if (string.Equals(preview.NewName, rows[i].Name, StringComparison.Ordinal))
+            if (string.Equals(step.NewName, step.OldName, StringComparison.Ordinal))
                 continue;
-            var key = PathKey(rows[i].Directory, preview.NewName);
+            var key = PathKey(step.Directory, step.NewName);
             if (counts[key] > 1)
             {
-                preview.Error = "同批撞名";
+                Fail(step, "同批撞名");
                 continue;
             }
-            var ownKey = PathKey(rows[i].Directory, rows[i].Name);
+            var ownKey = PathKey(step.Directory, step.OldName);
             if (string.Equals(key, ownKey, StringComparison.OrdinalIgnoreCase))
                 continue; // 仅大小写不同的自身改名，目标即自身
             if (originals.Contains(key))
             {
-                preview.Error = "目标已存在";
+                Fail(step, "目标已存在");
                 continue;
             }
-            var targetFull = Path.Combine(rows[i].Directory, preview.NewName);
+            var targetFull = Path.Combine(step.Directory, step.NewName);
             var targetExtended = BatchRenamePath.ToExtended(targetFull);
             if (Directory.Exists(targetExtended))
             {
-                preview.Error = "目标已存在";
+                Fail(step, "目标已存在");
                 continue;
             }
             if (File.Exists(targetExtended))
             {
                 if (!rules.Overwrite)
-                    preview.Error = "目标已存在";
+                    Fail(step, "目标已存在");
                 else if (!BatchRenameRecycle.CanRecycle(targetFull))
-                    preview.Error = "无法移入回收站";
+                    Fail(step, "无法移入回收站");
+                else
+                    step.Action = BatchRenameAction.Overwrite;
             }
         }
+    }
+
+    // 该行不合格：记录原因并取消改名处置
+    private static void Fail(BatchRenamePlanStep step, string error)
+    {
+        step.Error = error;
+        step.Action = BatchRenameAction.None;
     }
 
     private static string PathKey(string directory, string name)
