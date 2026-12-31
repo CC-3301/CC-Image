@@ -522,6 +522,9 @@ public partial class MainWindow : Window
             HideDropOverlay();
     }
 
+    // 窗口失去激活（如拖拽未松手时 Alt+Tab 切走）：立即隐藏遮罩；切回后若仍在拖拽，下一次 DragOver 重新显示
+    private void OnDeactivated(object sender, EventArgs e) => HideDropOverlay();
+
     private void HandleDragOver(DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop))
@@ -744,6 +747,13 @@ public partial class MainWindow : Window
         {
             _convertSettings = dlg.Result;
         }
+    }
+
+    // 「打开」：弹出模态批量重命名窗口；主窗口任务运行中也可打开，后台任务照常执行
+    private void OnOpenBatchRename(object sender, RoutedEventArgs e)
+    {
+        var dlg = new BatchRenameWindow { Owner = this };
+        dlg.ShowDialog();
     }
 
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）
