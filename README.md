@@ -104,4 +104,4 @@ Real-CUGAN pro 系权重额外加一行 `pro yes`（需官方 [0.15,0.85] 仿射
 
 ## 许可
 
-代码 MIT；第三方组件与打包模型许可见 [NOTICE.md](./NOTICE.md)。
+代码采用 MIT + No Capture License（MITNC-1.1，源码可见、非 OSI 开源）；第三方组件与打包模型许可见 [NOTICE.md](./NOTICE.md)。
