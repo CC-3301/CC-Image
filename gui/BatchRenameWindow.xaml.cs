@@ -61,7 +61,7 @@ public partial class BatchRenameWindow : Window
     private static readonly Brush TabInactiveBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEC));
     private static readonly Brush TabBorderBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0xC6, 0xC6));
     private static readonly Brush TabOffBrush = new SolidColorBrush(Color.FromRgb(0x99, 0x99, 0x99));
-    private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
+    private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55));
     private static readonly Brush StatusSuccessForeground = new SolidColorBrush(Color.FromRgb(0x1B, 0x5E, 0x20));
     private static readonly Brush StatusErrorForeground = new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C));
     private static readonly Brush SortArrowBrush = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A));

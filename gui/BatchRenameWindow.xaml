@@ -280,10 +280,10 @@
                       Margin="14,0,0,0" Click="OnOptionChanged"/>
         </StackPanel>
 
-        <!-- 底部状态栏：无独立底色与分隔线，只用文字颜色区分（信息深色、成功绿字、失败与错误红字） -->
-        <Border x:Name="StatusBar" Grid.Row="4" Background="Transparent" BorderThickness="0"
+        <!-- 底部状态栏：透明底 + 顶部 1px 浅灰分隔线，文字颜色区分状态（信息 #555555、成功绿字、失败与错误红字） -->
+        <Border x:Name="StatusBar" Grid.Row="4" Background="Transparent" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0"
                 Padding="10,5" Margin="0,8,0,0">
-            <TextBlock x:Name="StatusText" Text="就绪" Foreground="#1E1E1E" FontSize="12"/>
+            <TextBlock x:Name="StatusText" Text="就绪" Foreground="#555555" FontSize="12"/>
         </Border>
 
         <!-- 拖拽悬停遮罩：文件拖到窗口上方未松手时覆盖整个内容区 -->
