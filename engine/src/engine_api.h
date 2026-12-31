@@ -30,6 +30,8 @@ IU_API void iu_request_cancel(void);
 IU_API int iu_run(int argc, const wchar_t* const* argv, iu_line_cb out_cb, iu_line_cb err_cb, void* user);
 
 // 只读模型查询面：成功返回 0，每个模型经 out_cb 输出一行 UTF-8 JSON（含结尾 '\n'）；
+// 字段：id/display/group/arch/dir/scales/prepad/inBlob/outBlob/tileauto/denoise，
+// 以及 denoiseLevels（可用降噪档位升序，0=无 1=低 2=中 3=高）与 denoiseAuto（AUTO 资格：四档齐备）。
 // 清单不可读或为空返回 1。models_dir 为空时按缺省顺序定位（引擎目录/models > 引擎上级/models > CWD/models）。
 // 非线程安全：与 iu_run 串行调用。
 IU_API int iu_list_models(const wchar_t* models_dir, iu_line_cb out_cb, void* user);

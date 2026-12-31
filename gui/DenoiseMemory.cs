@@ -18,7 +18,7 @@ internal sealed class DenoiseMemory
 
     public int Read(ModelEntry m)
     {
-        if (m.DenoiseComplete)
+        if (m.DenoiseAuto)
             return _global;
         if (m.HasOwnDenoiseSlot && _byModel.TryGetValue(m.Id, out var saved))
             return saved;
@@ -27,7 +27,7 @@ internal sealed class DenoiseMemory
 
     public void Write(ModelEntry m, int level)
     {
-        if (m.DenoiseComplete)
+        if (m.DenoiseAuto)
             _global = level;
         else if (m.HasOwnDenoiseSlot)
             _byModel[m.Id] = level;

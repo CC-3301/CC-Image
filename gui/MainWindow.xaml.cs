@@ -26,35 +26,27 @@ public class ModelEntry
     public string TileAuto = "";
     public Dictionary<int, string> Denoise = new();
 
-    // 工单 23：支持降噪 = 存在 none 以外的档位（低/中/高任一）
+    // 引擎清单给出的可用降噪档位（升序，0=无 1=低 2=中 3=高）与 AUTO 资格；
+    // 可用性规则只在引擎，GUI 只读清单
+    public List<int> DenoiseLevels = new();
+    public bool DenoiseAuto;
+
+    // 支持降噪 = 存在 none 以外的档位（低/中/高任一）
     public bool SupportsDenoise => DenoiseLevels.Any(l => l > 0);
 
-    // 工单 49：四档齐备（无/低/中/高）= AUTO 的前提（引擎侧同样拒绝不连续档位，工单 44），
-    // 也是降噪记忆分槽的判据：齐备档位的模型共用全局槽，不齐的各自独立槽。
-    // 四档含「无」：清单只声明 低/中/高 的导入模型给「自动」会被引擎拒（退出码 1）
-    public bool DenoiseComplete => SettingsStore.AllDenoiseLevels.Where(l => l >= 0).All(Denoise.ContainsKey);
+    // 界面下拉的档位顺序（升序，自动 = -1 在首位）
+    public IEnumerable<int> DenoiseOptions => DenoiseAuto
+        ? new[] { -1 }.Concat(DenoiseLevels)
+        : DenoiseLevels;
 
-    // 工单 49：「本模型有哪些降噪档位」的**单一定义来源**（升序，自动 = -1 在首位）——
-    // 界面项构造、记忆值可用性校验、默认档三处都经它，规则只写在这里
-    public IEnumerable<int> DenoiseLevels => SettingsStore.AllDenoiseLevels.Where(IsDenoiseLevelAvailable);
-
-    // 自动档要求四档齐备（与引擎侧同款）；「无」恒可用（不支持降噪的模型唯一项，工单 23）；
-    // 低/中/高 按清单登记
-    public bool IsDenoiseLevelAvailable(int level) => level switch
-    {
-        -1 => DenoiseComplete,
-        0 => true,
-        _ => Denoise.ContainsKey(level)
-    };
-
-    // 工单 49：无记忆/记忆不可用时的默认档（结果必在 DenoiseLevels 内）——
-    // 不支持降噪 → 「无」；四档齐备 → 「自动」；不齐 → 最高可用档（realcugan-pro = 无/高 → 「高」）
+    // 无记忆/记忆不可用时的默认档（结果必在 DenoiseOptions 内）——
+    // 不支持降噪 → 「无」；有 AUTO 资格 → 「自动」；否则 → 最高可用档（realcugan-pro = 无/高 → 「高」）
     public int DefaultDenoiseLevel => !SupportsDenoise ? 0
-        : DenoiseComplete ? -1 : DenoiseLevels.Where(l => l >= 0).Max();
+        : DenoiseAuto ? -1 : DenoiseLevels.Max();
 
-    // 工单 49：降噪记忆分槽规则的**单一来源** —— 档位不齐但支持降噪的模型用自己的独立槽
-    // （齐备的共用全局槽，不支持的没有槽、固定「无」）
-    public bool HasOwnDenoiseSlot => SupportsDenoise && !DenoiseComplete;
+    // 降噪记忆分槽：AUTO 可用的模型（四档齐备）共用全局槽，档位不齐但支持降噪的模型用独立槽，
+    // 不支持的没有槽、固定「无」
+    public bool HasOwnDenoiseSlot => SupportsDenoise && !DenoiseAuto;
 }
 
 // 输入列表的一项：一个文件或一个文件夹（文件夹不展开，内部由引擎递归处理）
@@ -199,7 +191,7 @@ public partial class MainWindow : Window
         _models.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
         // 无模型（仅插值缩放）：GUI 固定项，不来自 manifest；置顶显示
         var modelCount = _models.Count;
-        _models.Insert(0, new ModelEntry { Id = "none", Display = "无（仅插值缩放）", Scales = new List<int> { 2, 3, 4 } });
+        _models.Insert(0, new ModelEntry { Id = "none", Display = "无（仅插值缩放）", Scales = new List<int> { 2, 3, 4 }, DenoiseLevels = new List<int> { 0 } });
         foreach (var m in _models)
             ModelBox.Items.Add(m.Display);
 
@@ -320,7 +312,7 @@ public partial class MainWindow : Window
         _suppressDenoiseWrite = true;
         DenoiseBox.Items.Clear();
         _denoiseLevels.Clear();
-        foreach (var lvl in m.DenoiseLevels)
+        foreach (var lvl in m.DenoiseOptions)
         {
             DenoiseBox.Items.Add(SettingsStore.DenoiseLabelOfLevel(lvl));
             _denoiseLevels.Add(lvl);

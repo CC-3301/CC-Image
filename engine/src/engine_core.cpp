@@ -281,6 +281,25 @@ static std::string json_escape(const std::string& s)
     return out;
 }
 
+// 可用降噪档位（升序，0=无 1=低 2=中 3=高）：只列清单声明且引擎校验接受的档位
+static std::vector<int> denoise_levels(const ModelInfo& mi)
+{
+    std::vector<int> levels;
+    for (int lvl = 0; lvl <= 3; ++lvl)
+    {
+        if (mi.denoise.count(lvl))
+            levels.push_back(lvl);
+    }
+    return levels;
+}
+
+// AUTO 资格：无/低/中/高 四档齐备
+static bool denoise_auto_eligible(const ModelInfo& mi)
+{
+    return mi.denoise.count(0) && mi.denoise.count(1) &&
+           mi.denoise.count(2) && mi.denoise.count(3);
+}
+
 // 一个模型一行 JSON（含结尾 '\n'），只输出 GUI 所需字段；键名与 GUI 的 ModelEntry 字段同名
 static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
 {
@@ -320,7 +339,17 @@ static void emit_model_json(const ModelInfo& mi, iu_line_cb cb, void* user)
         first = false;
         s += "\"" + std::to_string(kv.first) + "\":\"" + json_escape(kv.second) + "\"";
     }
-    s += "}}\n";
+    s += "},\"denoiseLevels\":[";
+    const std::vector<int> levels = denoise_levels(mi);
+    for (size_t i = 0; i < levels.size(); ++i)
+    {
+        if (i)
+            s += ",";
+        s += std::to_string(levels[i]);
+    }
+    s += "],\"denoiseAuto\":";
+    s += denoise_auto_eligible(mi) ? "true" : "false";
+    s += "}\n";
     cb(s.c_str(), user);
 }
 
@@ -2314,11 +2343,9 @@ static int iu_run_impl(int argc, const wchar_t* const* argv)
 
     if (!convert_only && !no_model && denoise_auto)
     {
-        // 工单 44：AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
+        // AUTO 按文件估计出的档位要直接查清单，档位不连续的模型（如 realcugan-pro
         // 只有 无/高）会在运行期落到不存在的档位，故 AUTO 要求 无/低/中/高 四档齐备
-        const bool full_ladder = mi->denoise.count(0) && mi->denoise.count(1) &&
-                                 mi->denoise.count(2) && mi->denoise.count(3);
-        if (!full_ladder)
+        if (!denoise_auto_eligible(*mi))
         {
             log_err("model %s has no full denoise ladder (AUTO requires none/low/mid/high)\n", mi->id.c_str());
             return EXIT_PARAM;

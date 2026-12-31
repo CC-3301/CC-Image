@@ -175,13 +175,11 @@ public class SettingsStore
     internal static readonly string[] DenoiseLabels = { "自动", "无", "低", "中", "高" };
     internal static readonly string[] DenoiseTokens = { "auto", "none", "low", "mid", "high" };
 
-    // 工单 49：档位域由表长派生（下标 = 档位 + 1 → 档位 ∈ [-1, 表长 - 2]）——往表里加档时，
-    // ModelEntry 的可用档位枚举与下面的下标边界自动跟上，不必再改字面量
-    internal static IEnumerable<int> AllDenoiseLevels => Enumerable.Range(-1, DenoiseTokens.Length);
+    // 档位域由表长派生（下标 = 档位 + 1 → 档位 ∈ [-1, 表长 - 2]）
     internal static int MaxDenoiseLevel => DenoiseTokens.Length - 2;
 
     // 档位 → 表下标；域外**不静默当「自动」**（值来自另一个集合的查表
-    // 先 find 再取值）。调用点传入的都是经 ModelEntry.IsDenoiseLevelAvailable / Load 校验过的档位，
+    // 先 find 再取值）。调用点传入的都是经 ModelEntry.DenoiseOptions / Load 校验过的档位，
     // 域外即代码错误
     private static int DenoiseIndex(int level) => level >= -1 && level <= MaxDenoiseLevel
         ? level + 1
