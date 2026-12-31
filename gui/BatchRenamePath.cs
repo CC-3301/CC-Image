@@ -30,12 +30,12 @@ internal static class BatchRenamePath
         return path;
     }
 
-    // 无法解析成完整路径时返回 null
+    // 无法解析成完整路径时返回 null；结果去掉 \\?\ 扩展前缀，只保留普通完整路径
     public static string TryFullPath(string path)
     {
         try
         {
-            return Path.GetFullPath(path.Trim());
+            return StripExtended(Path.GetFullPath(StripExtended(path.Trim())));
         }
         catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
         {
@@ -52,8 +52,6 @@ internal static class BatchRenamePath
         p = p.Replace('/', '\\');
         if (p.Length == 2 && char.IsLetter(p[0]) && p[1] == ':')
             p += "\\";
-        if (p.StartsWith(ExtendedPrefix, StringComparison.Ordinal))
-            p = StripExtended(p);
         return TryFullPath(p);
     }
 
