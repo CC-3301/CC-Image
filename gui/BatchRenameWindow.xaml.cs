@@ -20,6 +20,7 @@ public sealed class BatchRenameItem
     public string FullPath { get; set; } = "";
     public string Name { get; set; } = "";
     public string Directory { get; set; } = "";
+    public bool IsFolder { get; set; }
     // 上次预览得到的新名称（「新名称」列排序键，避免排序与序号互相递归）
     public string LastNewName { get; set; } = "";
 }
@@ -764,31 +765,44 @@ public partial class BatchRenameWindow : Window
 
     // ---------- 文件列表与预览 ----------
 
-    // 加入文件与文件夹：文件夹递归收集其下全部文件（不加入文件夹本身），按完整路径去重
+    // 加入文件与文件夹本身（文件夹不展开），按完整路径去重
     private void AddPaths(IEnumerable<string> paths)
     {
         var added = 0;
-        foreach (var path in paths)
+        foreach (var raw in paths)
         {
-            if (string.IsNullOrWhiteSpace(path))
+            if (string.IsNullOrWhiteSpace(raw))
                 continue;
-            foreach (var file in BatchRenamePath.CollectFiles(path))
+            var full = BatchRenamePath.TryFullPath(raw);
+            if (full == null)
+                continue;
+            full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // 根目录没有可改的名称，忽略
+            if (full.Length == 2 && full[1] == ':')
+                continue;
+            var name = Path.GetFileName(full);
+            if (name.Length == 0)
+                continue;
+            var directory = Path.GetDirectoryName(full) ?? "";
+            var canonical = directory.Length > 0 ? Path.Combine(directory, name) : name;
+            var extended = BatchRenamePath.ToExtended(canonical);
+            var isFolder = Directory.Exists(extended);
+            if (!isFolder && !File.Exists(extended))
+                continue;
+            if (!_paths.Add(canonical))
+                continue;
+            _items.Add(new BatchRenameItem
             {
-                if (!_paths.Add(file))
-                    continue;
-                var name = Path.GetFileName(file);
-                _items.Add(new BatchRenameItem
-                {
-                    FullPath = file,
-                    Name = name,
-                    Directory = Path.GetDirectoryName(file) ?? "",
-                    LastNewName = name,
-                });
-                added++;
-            }
+                FullPath = canonical,
+                Name = name,
+                Directory = directory,
+                IsFolder = isFolder,
+                LastNewName = name,
+            });
+            added++;
         }
         RefreshView();
-        SetStatus(added > 0 ? $"已添加 {added} 个文件" : "所选文件已在列表中，未重复添加", StatusKind.Info);
+        SetStatus(added > 0 ? $"已添加 {added} 项" : "所选项目已在列表中，未重复添加", StatusKind.Info);
     }
 
     private void RefreshView()
@@ -797,7 +811,12 @@ public partial class BatchRenameWindow : Window
             ? _items.OrderBy(SortKey(), NaturalStringComparer.Instance).ToList()
             : _items.OrderByDescending(SortKey(), NaturalStringComparer.Instance).ToList();
 
-        var inputs = sorted.Select(x => new BatchRenameInput { Name = x.Name, Directory = x.Directory }).ToList();
+        var inputs = sorted.Select(x => new BatchRenameInput
+        {
+            Name = x.Name,
+            Directory = x.Directory,
+            IsFolder = x.IsFolder,
+        }).ToList();
         _plan = BatchRenameEvaluator.BuildPlan(inputs, _tabOrder, _tabEnabled, BuildRules());
 
         var rows = new List<BatchRenameRow>(sorted.Count);
@@ -958,7 +977,7 @@ public partial class BatchRenameWindow : Window
         // 计划里只处理有改名处置的行；全部不改则不改任何文件
         if (!plan.Steps.Any(s => s.Action != BatchRenameAction.None))
         {
-            SetStatus("没有文件会被改名（新名称与原名称相同）", StatusKind.Info);
+            SetStatus("没有项目会被改名（新名称与原名称相同）", StatusKind.Info);
             return;
         }
 
@@ -1050,7 +1069,7 @@ public partial class BatchRenameWindow : Window
 
         RefreshView();
         if (result.Failed == 0)
-            SetStatus($"已撤销上一批重命名（{result.Succeeded} 个文件），名称恢复为原名", StatusKind.Success);
+            SetStatus($"已撤销上一批重命名（{result.Succeeded} 项），名称恢复为原名", StatusKind.Success);
         else
             SetStatus($"已撤销：成功 {result.Succeeded} 个，失败 {result.Failed} 个", StatusKind.Error);
     }

@@ -13,8 +13,8 @@ public class BatchRenameRulesTests
     private static readonly string GhostDir =
         Path.Combine(Path.GetTempPath(), "iu-gui-tests-" + System.Guid.NewGuid().ToString("N"));
 
-    private static BatchRenameInput Row(string name, string dir = null)
-        => new() { Name = name, Directory = dir ?? GhostDir };
+    private static BatchRenameInput Row(string name, string dir = null, bool isFolder = false)
+        => new() { Name = name, Directory = dir ?? GhostDir, IsFolder = isFolder };
 
     private static Dictionary<string, bool> Tabs(params string[] enabled) => new()
     {
@@ -490,5 +490,88 @@ public class BatchRenameRulesTests
 
         var disabled = Plan(rules, Tabs(BatchRenameEvaluator.TabAdd), "abc.txt");
         Assert.Equal("pre_abc.txt", disabled.Steps[0].NewName);
+    }
+
+    [Fact]
+    public void 文件夹名称整体当主体且不应用扩展名规则()
+    {
+        var rules = new BatchRenameRules
+        {
+            WholeName = BatchRenameEvaluator.WholeLower,
+            WholeExt = BatchRenameEvaluator.WholeCustom,
+            WholeExtCustom = "jpg",
+        };
+        var plan = BatchRenameEvaluator.BuildPlan(
+            new List<BatchRenameInput> { Row("My.Folder", isFolder: true), Row("My.Photo") },
+            BatchRenameEvaluator.DefaultTabOrder,
+            Tabs(BatchRenameEvaluator.TabWhole),
+            rules);
+
+        Assert.Equal("my.folder", plan.Steps[0].NewName);
+        Assert.True(plan.Steps[0].IsFolder);
+        Assert.Equal("my.jpg", plan.Steps[1].NewName);
+        Assert.False(plan.Steps[1].IsFolder);
+    }
+
+    [Fact]
+    public void 文件夹改名走目录改名并可撤销()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "iu-br-folder-" + System.Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "old_folder"));
+        try
+        {
+            var rules = new BatchRenameRules { AddSuffix = "_x" };
+            var plan = BatchRenameEvaluator.BuildPlan(
+                new List<BatchRenameInput> { Row("old_folder", root, isFolder: true) },
+                BatchRenameEvaluator.DefaultTabOrder,
+                Tabs(BatchRenameEvaluator.TabAdd),
+                rules);
+            Assert.Null(plan.Steps[0].Error);
+            Assert.Equal(BatchRenameAction.Rename, plan.Steps[0].Action);
+
+            var exec = BatchRenameExecutor.Execute(plan);
+            Assert.Equal(1, exec.Succeeded);
+            Assert.Equal(0, exec.Failed);
+            Assert.True(Directory.Exists(Path.Combine(root, "old_folder_x")));
+            Assert.False(Directory.Exists(Path.Combine(root, "old_folder")));
+
+            var undo = BatchRenameExecutor.Undo(exec.UndoEntries);
+            Assert.Equal(1, undo.Succeeded);
+            Assert.True(Directory.Exists(Path.Combine(root, "old_folder")));
+            Assert.False(Directory.Exists(Path.Combine(root, "old_folder_x")));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void 文件夹仅大小写改名走绕道并可撤销()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "iu-br-folder-case-" + System.Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "CaseDir"));
+        try
+        {
+            var rules = new BatchRenameRules { WholeName = BatchRenameEvaluator.WholeLower };
+            var plan = BatchRenameEvaluator.BuildPlan(
+                new List<BatchRenameInput> { Row("CaseDir", root, isFolder: true) },
+                BatchRenameEvaluator.DefaultTabOrder,
+                Tabs(BatchRenameEvaluator.TabWhole),
+                rules);
+            Assert.Equal(BatchRenameAction.RenameCaseOnly, plan.Steps[0].Action);
+
+            var exec = BatchRenameExecutor.Execute(plan);
+            Assert.Equal(1, exec.Succeeded);
+            Assert.Equal("casedir", Directory.GetDirectories(root).Select(Path.GetFileName).Single());
+
+            var undo = BatchRenameExecutor.Undo(exec.UndoEntries);
+            Assert.Equal(1, undo.Succeeded);
+            Assert.Equal("CaseDir", Directory.GetDirectories(root).Select(Path.GetFileName).Single());
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 }

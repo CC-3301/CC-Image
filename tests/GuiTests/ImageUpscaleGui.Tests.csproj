@@ -32,6 +32,7 @@
     <Compile Include="..\..\gui\BatchRenamePlan.cs" Link="gui\BatchRenamePlan.cs" />
     <Compile Include="..\..\gui\BatchRenamePath.cs" Link="gui\BatchRenamePath.cs" />
     <Compile Include="..\..\gui\BatchRenameRecycle.cs" Link="gui\BatchRenameRecycle.cs" />
+    <Compile Include="..\..\gui\BatchRenameExecutor.cs" Link="gui\BatchRenameExecutor.cs" />
   </ItemGroup>
 
 </Project>

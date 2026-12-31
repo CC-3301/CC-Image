@@ -669,6 +669,8 @@ public partial class MainWindow : Window
         }
         var dlg = new BatchRenameWindow();
         dlg.Closed += (_, _) => _batchRenameWindow = null;
+        // 拖拽指向批量重命名窗口时收起主窗口悬停遮罩，避免遮罩残留到该窗口最小化之后
+        dlg.PreviewDragOver += (_, _) => HideDropOverlay();
         _batchRenameWindow = dlg;
         // 居中于主窗口；主窗口最大化或最小化时居中于主屏工作区
         var area = WindowState == WindowState.Normal && IsVisible

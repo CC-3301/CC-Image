@@ -10,6 +10,7 @@ public sealed class BatchRenameUndoEntry
     public string Directory = "";
     public string OldName = "";
     public string NewName = "";
+    public bool IsFolder;
 }
 
 // 按计划执行改名的结果：UndoEntries 即本次成功改名的映射，另含成功、失败与已覆盖计数
@@ -47,24 +48,24 @@ internal static class BatchRenameExecutor
                 if (step.Action == BatchRenameAction.RenameCaseOnly)
                 {
                     // 仅大小写不同：先改同目录临时名，再改目标名
-                    MoveCaseOnly(oldFull, newFull, step.Directory);
+                    MoveCaseOnly(oldFull, newFull, step.Directory, step.IsFolder);
                 }
                 else
                 {
-                    var targetExtended = BatchRenamePath.ToExtended(newFull);
                     if (step.Action == BatchRenameAction.Overwrite)
                     {
                         BatchRenameRecycle.RecycleFile(newFull);
                         // 移入回收站成功即计入已覆盖；随后改名失败仍记该文件失败
                         result.Overwritten++;
                     }
-                    File.Move(BatchRenamePath.ToExtended(oldFull), targetExtended);
+                    MoveItem(oldFull, newFull, step.IsFolder);
                 }
                 result.UndoEntries.Add(new BatchRenameUndoEntry
                 {
                     Directory = step.Directory,
                     OldName = step.OldName,
                     NewName = step.NewName,
+                    IsFolder = step.IsFolder,
                 });
                 result.Succeeded++;
             }
@@ -88,9 +89,9 @@ internal static class BatchRenameExecutor
             try
             {
                 if (string.Equals(entry.NewName, entry.OldName, StringComparison.OrdinalIgnoreCase))
-                    MoveCaseOnly(currentFull, targetFull, entry.Directory);
+                    MoveCaseOnly(currentFull, targetFull, entry.Directory, entry.IsFolder);
                 else
-                    File.Move(BatchRenamePath.ToExtended(currentFull), BatchRenamePath.ToExtended(targetFull));
+                    MoveItem(currentFull, targetFull, entry.IsFolder);
                 result.Reverted.Add(entry);
                 result.Succeeded++;
             }
@@ -103,23 +104,41 @@ internal static class BatchRenameExecutor
     }
 
     // 仅大小写不同的改名：先改同目录临时名，再改目标名，两步完成
-    private static void MoveCaseOnly(string oldFull, string newFull, string directory)
+    private static void MoveCaseOnly(string oldFull, string newFull, string directory, bool isFolder)
     {
         var tempFull = Path.Combine(directory, "~br_" + Guid.NewGuid().ToString("N") + ".tmp");
-        while (File.Exists(BatchRenamePath.ToExtended(tempFull)))
+        while (Exists(tempFull))
             tempFull = Path.Combine(directory, "~br_" + Guid.NewGuid().ToString("N") + ".tmp");
         var oldExtended = BatchRenamePath.ToExtended(oldFull);
         var tempExtended = BatchRenamePath.ToExtended(tempFull);
-        File.Move(oldExtended, tempExtended);
+        Move(oldExtended, tempExtended, isFolder);
         try
         {
-            File.Move(tempExtended, BatchRenamePath.ToExtended(newFull));
+            Move(tempExtended, BatchRenamePath.ToExtended(newFull), isFolder);
         }
         catch
         {
-            // 第二步失败时尽量恢复原名，避免留下临时名文件
-            try { File.Move(tempExtended, oldExtended); } catch { }
+            // 第二步失败时尽量恢复原名，避免留下临时名
+            try { Move(tempExtended, oldExtended, isFolder); } catch { }
             throw;
         }
+    }
+
+    // 文件与文件夹分别走 File.Move / Directory.Move；路径已带扩展前缀
+    private static void MoveItem(string oldFull, string newFull, bool isFolder)
+        => Move(BatchRenamePath.ToExtended(oldFull), BatchRenamePath.ToExtended(newFull), isFolder);
+
+    private static void Move(string oldExtended, string newExtended, bool isFolder)
+    {
+        if (isFolder)
+            Directory.Move(oldExtended, newExtended);
+        else
+            File.Move(oldExtended, newExtended);
+    }
+
+    private static bool Exists(string fullPath)
+    {
+        var extended = BatchRenamePath.ToExtended(fullPath);
+        return File.Exists(extended) || Directory.Exists(extended);
     }
 }

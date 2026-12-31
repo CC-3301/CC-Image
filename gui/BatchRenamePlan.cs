@@ -17,6 +17,8 @@ public sealed class BatchRenamePlanStep
     public string Directory = "";
     public string OldName = "";
     public string NewName = "";
+    // 该行是文件夹（执行时走目录改名）
+    public bool IsFolder;
     public string Error;
     public BatchRenameAction Action;
 }

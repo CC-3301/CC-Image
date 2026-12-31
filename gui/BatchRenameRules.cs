@@ -160,6 +160,8 @@ public sealed class BatchRenameInput
 {
     public string Name;
     public string Directory;
+    // 文件夹名称整体作为主体，不拆扩展名
+    public bool IsFolder;
 }
 
 // 批量重命名的规则叠加与校验：产出逐行处置的重命名计划，不碰界面
@@ -254,7 +256,18 @@ internal static class BatchRenameEvaluator
         var plan = new BatchRenamePlan();
         for (var i = 0; i < rows.Count; i++)
         {
-            SplitName(rows[i].Name, out var stem, out var extension);
+            var isFolder = rows[i].IsFolder;
+            string stem;
+            string extension;
+            if (isFolder)
+            {
+                stem = rows[i].Name;
+                extension = "";
+            }
+            else
+            {
+                SplitName(rows[i].Name, out stem, out extension);
+            }
             var errors = new List<string>();
             foreach (var tab in order)
             {
@@ -277,7 +290,7 @@ internal static class BatchRenameEvaluator
                         break;
                 }
             }
-            if (order.Contains(TabWhole))
+            if (!isFolder && order.Contains(TabWhole))
                 ApplyWholeExt(ref extension, rules);
             var newName = stem + extension;
             if (errors.Count == 0)
@@ -292,6 +305,7 @@ internal static class BatchRenameEvaluator
                 Directory = rows[i].Directory,
                 OldName = rows[i].Name,
                 NewName = newName,
+                IsFolder = isFolder,
                 Error = errors.Count > 0 ? string.Join("；", errors) : null,
             };
             // 合格且新名与原名不同才安排改名处置；仅大小写不同走绕道
