@@ -17,7 +17,7 @@ Status: ready-for-agent
 | `docs/spec/format-conversion.md` | 格式转换：只转换不超分模式、设置窗口、目标格式与编码参数、产物命名、输出已存在时、清空输入文件、libjpeg-turbo | 8–26 |
 | `docs/spec/drag-drop.md` | 全局拖拽输入：窗口任意位置拖入、非文件内容不拦截 | 26–27 |
 | `docs/spec/input-list.md` | 批量输入与输入列表：输入列表、替换语义、非图片过滤、逐项执行与失败停止、拖拽悬停遮罩 | 28–44 |
-| `docs/spec/batch-rename.md` | 批量重命名：入口与窗口、文件列表与系统选择框、五页规则与模板（含整体大小写与扩展名）、数字微调、预览校验、用新名称覆盖文件、执行与撤销、特殊字符路径、持久化、悬停遮罩修复 | 45–62 |
+| `docs/spec/batch-rename.md` | 批量重命名：入口与窗口、文件列表与系统选择框、五页规则与模板（含整体大小写与扩展名）、数字微调、预览校验、用新名称覆盖文件、执行与撤销、完成提示音、特殊字符路径、持久化、悬停遮罩修复 | 45–63 |
 | 本文件 | 全局约定、Problem Statement、Solution、Testing Decisions、Out of Scope、Further Notes | — |
 | `docs/spec/image-upscale.md` | 既有应用功能规格（取消/格式转换/全局拖拽/批量输入之外的需求；故事编号与本文件编号独立） | — |
 
