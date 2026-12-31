@@ -4,7 +4,7 @@ using System.Text;
 
 namespace ImageUpscaleGui;
 
-// 格式转换设置：字段、默认值、setting.ini 读写与校验只在此处维护；
+// 格式转换设置：字段、默认值、LastConvert* 键读写与校验在此维护（后缀与输出已存在时的 token 定义共用 SettingsStore）；
 // 主窗口「设置」打开的模态窗口点「确定」才把改动写回 Result，取消/关窗丢弃
 public class FormatConvertSettings
 {

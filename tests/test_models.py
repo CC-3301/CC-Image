@@ -279,7 +279,7 @@ def test_realesrgan_cpu_path_has_no_debug_output(workdir):
     assert "progress 1/1" in p.stdout, p.stdout
 
 
-# ---- 工单 86：模型清单直接给出可用降噪档位与 AUTO 资格 ----
+# ---- 模型清单的降噪档位与 AUTO 资格 ----
 
 LIST_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
 DLL = Path(os.environ.get("IU_ENGINE_DLL", REPO / "bld" / ENGINE_LIB))
