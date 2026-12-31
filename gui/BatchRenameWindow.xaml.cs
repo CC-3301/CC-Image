@@ -71,13 +71,18 @@ public partial class BatchRenameWindow : Window
     private readonly List<string> _tabOrder = new();
     private readonly Dictionary<string, bool> _tabEnabled = new(StringComparer.Ordinal)
     {
-        [BatchRenameEvaluator.TabReplace] = true,
-        [BatchRenameEvaluator.TabSeq] = true,
-        [BatchRenameEvaluator.TabAdd] = true,
-        [BatchRenameEvaluator.TabDelete] = true,
+        [BatchRenameEvaluator.TabWhole] = false,
+        [BatchRenameEvaluator.TabReplace] = false,
+        [BatchRenameEvaluator.TabSeq] = false,
+        [BatchRenameEvaluator.TabAdd] = false,
+        [BatchRenameEvaluator.TabDelete] = false,
     };
     private readonly Dictionary<string, TextBlock> _tabTitles = new(StringComparer.Ordinal);
-    private string _activeTab = BatchRenameEvaluator.TabReplace;
+    private string _activeTab = BatchRenameEvaluator.TabWhole;
+
+    // 整体页两组单选当前值（空串表示留空）
+    private string _wholeName = "";
+    private string _wholeExt = "";
 
     // 页签拖动：按住页签实时跟随指针，越线时相邻页签缓动让位
     private string _dragTabId;
@@ -138,12 +143,23 @@ public partial class BatchRenameWindow : Window
         _rules = SettingsStore.Load().BatchRename;
         _tabOrder.Clear();
         _tabOrder.AddRange(_rules.TabOrder.Split(','));
+        _tabEnabled[BatchRenameEvaluator.TabWhole] = _rules.WholeEnabled;
         _tabEnabled[BatchRenameEvaluator.TabReplace] = _rules.ReplaceEnabled;
         _tabEnabled[BatchRenameEvaluator.TabSeq] = _rules.SeqEnabled;
         _tabEnabled[BatchRenameEvaluator.TabAdd] = _rules.AddEnabled;
         _tabEnabled[BatchRenameEvaluator.TabDelete] = _rules.DeleteEnabled;
         _presets.Clear();
         _presets.AddRange(_rules.SeqPresets);
+
+        _wholeName = _rules.WholeName;
+        _wholeExt = _rules.WholeExt;
+        WholeNameUpperRadio.IsChecked = _wholeName == BatchRenameEvaluator.WholeUpper;
+        WholeNameLowerRadio.IsChecked = _wholeName == BatchRenameEvaluator.WholeLower;
+        WholeNameTitleRadio.IsChecked = _wholeName == BatchRenameEvaluator.WholeTitle;
+        WholeExtUpperRadio.IsChecked = _wholeExt == BatchRenameEvaluator.WholeUpper;
+        WholeExtLowerRadio.IsChecked = _wholeExt == BatchRenameEvaluator.WholeLower;
+        WholeExtCustomRadio.IsChecked = _wholeExt == BatchRenameEvaluator.WholeCustom;
+        WholeExtCustomInput.Text = _rules.WholeExtCustom;
 
         ReplaceFindInput.Text = _rules.ReplaceFind;
         ReplaceWithInput.Text = _rules.ReplaceWith;
@@ -183,6 +199,7 @@ public partial class BatchRenameWindow : Window
         var s = SettingsStore.Load();
         var r = BuildRules();
         r.TabOrder = string.Join(",", _tabOrder);
+        r.WholeEnabled = _tabEnabled[BatchRenameEvaluator.TabWhole];
         r.ReplaceEnabled = _tabEnabled[BatchRenameEvaluator.TabReplace];
         r.SeqEnabled = _tabEnabled[BatchRenameEvaluator.TabSeq];
         r.AddEnabled = _tabEnabled[BatchRenameEvaluator.TabAdd];
@@ -198,6 +215,9 @@ public partial class BatchRenameWindow : Window
     // 把控件当前值写回唯一规则对象
     private BatchRenameRules BuildRules()
     {
+        _rules.WholeName = _wholeName;
+        _rules.WholeExt = _wholeExt;
+        _rules.WholeExtCustom = WholeExtCustomInput.Text;
         _rules.ReplaceFind = ReplaceFindInput.Text;
         _rules.ReplaceWith = ReplaceWithInput.Text;
         _rules.ReplaceRegex = ReplaceRegexCheck.IsChecked == true;
@@ -225,6 +245,7 @@ public partial class BatchRenameWindow : Window
 
     private static string TabTitle(string id) => id switch
     {
+        BatchRenameEvaluator.TabWhole => "整体",
         BatchRenameEvaluator.TabReplace => "替换",
         BatchRenameEvaluator.TabSeq => "序号",
         BatchRenameEvaluator.TabAdd => "添加",
@@ -275,6 +296,7 @@ public partial class BatchRenameWindow : Window
 
     private void UpdateActivePanel()
     {
+        WholePanel.Visibility = _activeTab == BatchRenameEvaluator.TabWhole ? Visibility.Visible : Visibility.Collapsed;
         ReplacePanel.Visibility = _activeTab == BatchRenameEvaluator.TabReplace ? Visibility.Visible : Visibility.Collapsed;
         SeqPanel.Visibility = _activeTab == BatchRenameEvaluator.TabSeq ? Visibility.Visible : Visibility.Collapsed;
         AddPanel.Visibility = _activeTab == BatchRenameEvaluator.TabAdd ? Visibility.Visible : Visibility.Collapsed;
@@ -579,6 +601,99 @@ public partial class BatchRenameWindow : Window
     }
 
     private void OnOptionChanged(object sender, RoutedEventArgs e) => OnRuleChanged(sender, e);
+
+    // 整体页：点已选中的单选框取消选择，该组回到留空
+    private void OnWholeNameClick(object sender, RoutedEventArgs e)
+    {
+        if (_suppressRuleEvents || sender is not RadioButton radio || radio.Tag is not string value)
+            return;
+        if (_wholeName == value)
+        {
+            _wholeName = "";
+            WholeNameUpperRadio.IsChecked = false;
+            WholeNameLowerRadio.IsChecked = false;
+            WholeNameTitleRadio.IsChecked = false;
+        }
+        else
+        {
+            _wholeName = value;
+            radio.IsChecked = true;
+        }
+        RefreshView();
+    }
+
+    private void OnWholeExtClick(object sender, RoutedEventArgs e)
+    {
+        if (_suppressRuleEvents || sender is not RadioButton radio || radio.Tag is not string value)
+            return;
+        if (_wholeExt == value)
+        {
+            _wholeExt = "";
+            WholeExtUpperRadio.IsChecked = false;
+            WholeExtLowerRadio.IsChecked = false;
+            WholeExtCustomRadio.IsChecked = false;
+        }
+        else
+        {
+            _wholeExt = value;
+            radio.IsChecked = true;
+        }
+        RefreshView();
+    }
+
+    // 在自定义扩展名输入框键入内容时自动勾选「扩展名改成」
+    private void OnWholeExtCustomChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressRuleEvents)
+            return;
+        _wholeExt = BatchRenameEvaluator.WholeCustom;
+        WholeExtCustomRadio.IsChecked = true;
+        RefreshView();
+    }
+
+    // 数字输入框右侧三角：按步长 1 加减并夹在取值范围内
+    private void OnSpinUp(object sender, RoutedEventArgs e) => Spin((sender as FrameworkElement)?.Tag as string, 1);
+
+    private void OnSpinDown(object sender, RoutedEventArgs e) => Spin((sender as FrameworkElement)?.Tag as string, -1);
+
+    private void Spin(string field, int dir)
+    {
+        if (_suppressRuleEvents || _executing)
+            return;
+        switch (field)
+        {
+            case "seqStart":
+                _seqStart = StepInt(_seqStart, dir, 0, int.MaxValue);
+                SeqStartInput.Text = _seqStart.ToString();
+                break;
+            case "seqStep":
+                _seqStep = StepInt(_seqStep, dir, 1, int.MaxValue);
+                SeqStepInput.Text = _seqStep.ToString();
+                break;
+            case "seqDigits":
+                _seqDigits = StepInt(_seqDigits, dir, 1, 9);
+                SeqDigitsInput.Text = _seqDigits.ToString();
+                break;
+            case "addPos":
+                _addPos = StepInt(_addPos, dir, 0, int.MaxValue);
+                AddPosInput.Text = _addPos.ToString();
+                break;
+            case "delPos":
+                _delPos = StepInt(_delPos, dir, 1, int.MaxValue);
+                DelPosInput.Text = _delPos.ToString();
+                break;
+            case "delCount":
+                _delCount = StepInt(_delCount, dir, 0, int.MaxValue);
+                DelCountInput.Text = _delCount.ToString();
+                break;
+            default:
+                return;
+        }
+        RefreshView();
+    }
+
+    private static int StepInt(int value, int dir, int min, int max)
+        => (int)Math.Clamp((long)value + dir, min, max);
 
     private void OnSeqStartChanged(object sender, TextChangedEventArgs e)
     {

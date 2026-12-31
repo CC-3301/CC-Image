@@ -14,6 +14,7 @@
         </Style>
         <Style TargetType="TextBox">
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Height" Value="26"/>
         </Style>
         <!-- 列头按钮：外观像表头，可点击切换排序 -->
@@ -75,6 +76,42 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- 数字输入右侧的上下三角按钮 -->
+        <Style x:Key="SpinButton" TargetType="Button">
+            <Setter Property="Width" Value="16"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="Background" Value="#F3F3F3"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E5F1FB"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#CCE4F7"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 带上下三角的数字输入框外框 -->
+        <Style x:Key="SpinBox" TargetType="Border">
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#ABADB3"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
     </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
@@ -123,15 +160,46 @@
             <Border Grid.Row="1" Background="White" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1"
                     Padding="12,12,12,8">
                 <Grid x:Name="RulePanelsRoot" MinHeight="72">
+                    <!-- 整体页 -->
+                    <StackPanel x:Name="WholePanel">
+                        <Border BorderBrush="#D0D0D0" BorderThickness="1" CornerRadius="2" Padding="10,10,10,8" Margin="0,8,0,10">
+                            <StackPanel>
+                                <TextBlock Text="文件名" Background="White" Padding="4,0" Margin="0,-18,0,2" HorizontalAlignment="Left"/>
+                                <StackPanel Orientation="Horizontal" MinHeight="28">
+                                    <RadioButton x:Name="WholeNameUpperRadio" Content="文件名改成大写" Tag="upper" GroupName="WholeName"
+                                                 VerticalAlignment="Center" Click="OnWholeNameClick"/>
+                                    <RadioButton x:Name="WholeNameLowerRadio" Content="文件名改成小写" Tag="lower" GroupName="WholeName"
+                                                 VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeNameClick"/>
+                                    <RadioButton x:Name="WholeNameTitleRadio" Content="文件名中单词第一个字母大写" Tag="title" GroupName="WholeName"
+                                                 VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeNameClick"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border BorderBrush="#D0D0D0" BorderThickness="1" CornerRadius="2" Padding="10,10,10,8" Margin="0,8,0,0">
+                            <StackPanel>
+                                <TextBlock Text="扩展名" Background="White" Padding="4,0" Margin="0,-18,0,2" HorizontalAlignment="Left"/>
+                                <StackPanel Orientation="Horizontal" MinHeight="28">
+                                    <RadioButton x:Name="WholeExtUpperRadio" Content="扩展名改成大写" Tag="upper" GroupName="WholeExt"
+                                                 VerticalAlignment="Center" Click="OnWholeExtClick"/>
+                                    <RadioButton x:Name="WholeExtLowerRadio" Content="扩展名改成小写" Tag="lower" GroupName="WholeExt"
+                                                 VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeExtClick"/>
+                                    <RadioButton x:Name="WholeExtCustomRadio" Content="扩展名改成" Tag="custom" GroupName="WholeExt"
+                                                 VerticalAlignment="Center" Margin="18,0,0,0" Click="OnWholeExtClick"/>
+                                    <TextBox x:Name="WholeExtCustomInput" Width="120" Margin="18,0,0,0" TextChanged="OnWholeExtCustomChanged"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
                     <!-- 替换页 -->
-                    <StackPanel x:Name="ReplacePanel">
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <StackPanel x:Name="ReplacePanel" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
                             <TextBlock Text="把" VerticalAlignment="Center" Width="40"/>
                             <TextBox x:Name="ReplaceFindInput" Width="220" TextChanged="OnRuleChanged"/>
                             <TextBlock Text="替换为" VerticalAlignment="Center" Margin="16,0,0,0" Width="48"/>
                             <TextBox x:Name="ReplaceWithInput" Width="220" TextChanged="OnRuleChanged"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel Orientation="Horizontal" MinHeight="28">
                             <CheckBox x:Name="ReplaceRegexCheck" Content="使用正则表达式" VerticalAlignment="Center"
                                       Click="OnRuleChanged"/>
                             <CheckBox x:Name="ReplaceCaseCheck" Content="区分大小写" VerticalAlignment="Center"
@@ -141,7 +209,7 @@
 
                     <!-- 序号页 -->
                     <StackPanel x:Name="SeqPanel" Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
                             <TextBlock Text="模板" VerticalAlignment="Center" Width="40"/>
                             <TextBox x:Name="SeqTemplateInput" Width="220" TextChanged="OnRuleChanged"/>
                             <Button x:Name="SeqAddPresetButton" Content="添加到 →" Style="{StaticResource LinkButton}"
@@ -155,13 +223,70 @@
                                 </Border>
                             </Popup>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel Orientation="Horizontal" MinHeight="28">
                             <TextBlock Text="开始于" VerticalAlignment="Center" Width="40"/>
-                            <TextBox x:Name="SeqStartInput" Width="54" TextChanged="OnSeqStartChanged" LostFocus="OnSeqStartLostFocus"/>
+                            <Border Style="{StaticResource SpinBox}" Width="64">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="17"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="SeqStartInput" Grid.Column="0" BorderThickness="0" Height="24" Padding="3,0,1,0"
+                                             TextChanged="OnSeqStartChanged" LostFocus="OnSeqStartLostFocus"/>
+                                    <Border Grid.Column="1" BorderBrush="#D0D0D0" BorderThickness="1,0,0,0">
+                                        <StackPanel>
+                                            <Button Style="{StaticResource SpinButton}" Tag="seqStart" Click="OnSpinUp">
+                                                <Path Data="M 0 4 L 3 0 L 6 4 Z" Fill="#555555"/>
+                                            </Button>
+                                            <Button Style="{StaticResource SpinButton}" Tag="seqStart" Click="OnSpinDown" Height="11" Margin="0,1,0,0">
+                                                <Path Data="M 0 0 L 3 4 L 6 0 Z" Fill="#555555"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
                             <TextBlock Text="增量" VerticalAlignment="Center" Margin="16,0,0,0" Width="32"/>
-                            <TextBox x:Name="SeqStepInput" Width="54" TextChanged="OnSeqStepChanged" LostFocus="OnSeqStepLostFocus"/>
+                            <Border Style="{StaticResource SpinBox}" Width="64">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="17"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="SeqStepInput" Grid.Column="0" BorderThickness="0" Height="24" Padding="3,0,1,0"
+                                             TextChanged="OnSeqStepChanged" LostFocus="OnSeqStepLostFocus"/>
+                                    <Border Grid.Column="1" BorderBrush="#D0D0D0" BorderThickness="1,0,0,0">
+                                        <StackPanel>
+                                            <Button Style="{StaticResource SpinButton}" Tag="seqStep" Click="OnSpinUp">
+                                                <Path Data="M 0 4 L 3 0 L 6 4 Z" Fill="#555555"/>
+                                            </Button>
+                                            <Button Style="{StaticResource SpinButton}" Tag="seqStep" Click="OnSpinDown" Height="11" Margin="0,1,0,0">
+                                                <Path Data="M 0 0 L 3 4 L 6 0 Z" Fill="#555555"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
                             <TextBlock Text="位数" VerticalAlignment="Center" Margin="16,0,0,0" Width="32"/>
-                            <TextBox x:Name="SeqDigitsInput" Width="54" TextChanged="OnSeqDigitsChanged" LostFocus="OnSeqDigitsLostFocus"/>
+                            <Border Style="{StaticResource SpinBox}" Width="64">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="17"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="SeqDigitsInput" Grid.Column="0" BorderThickness="0" Height="24" Padding="3,0,1,0"
+                                             TextChanged="OnSeqDigitsChanged" LostFocus="OnSeqDigitsLostFocus"/>
+                                    <Border Grid.Column="1" BorderBrush="#D0D0D0" BorderThickness="1,0,0,0">
+                                        <StackPanel>
+                                            <Button Style="{StaticResource SpinButton}" Tag="seqDigits" Click="OnSpinUp">
+                                                <Path Data="M 0 4 L 3 0 L 6 4 Z" Fill="#555555"/>
+                                            </Button>
+                                            <Button Style="{StaticResource SpinButton}" Tag="seqDigits" Click="OnSpinDown" Height="11" Margin="0,1,0,0">
+                                                <Path Data="M 0 0 L 3 4 L 6 0 Z" Fill="#555555"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
                             <CheckBox x:Name="SeqPadCheck" Content="不足位补齐" VerticalAlignment="Center"
                                       Margin="16,0,0,0" Click="OnRuleChanged"/>
                         </StackPanel>
@@ -169,17 +294,35 @@
 
                     <!-- 添加页 -->
                     <StackPanel x:Name="AddPanel" Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
                             <TextBlock Text="文件名前添加" VerticalAlignment="Center"/>
                             <TextBox x:Name="AddPrefixInput" Width="190" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
                             <TextBlock Text="文件名后添加" VerticalAlignment="Center" Margin="16,0,0,0"/>
                             <TextBox x:Name="AddSuffixInput" Width="190" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel Orientation="Horizontal" MinHeight="28">
                             <CheckBox x:Name="AddByPosCheck" Content="扩展添加：从文件名第" VerticalAlignment="Center"
                                       Click="OnRuleChanged"/>
-                            <TextBox x:Name="AddPosInput" Width="54" Margin="6,0,6,0" TextChanged="OnAddPosChanged"
-                                     LostFocus="OnAddPosLostFocus"/>
+                            <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="17"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="AddPosInput" Grid.Column="0" BorderThickness="0" Height="24" Padding="3,0,1,0"
+                                             TextChanged="OnAddPosChanged" LostFocus="OnAddPosLostFocus"/>
+                                    <Border Grid.Column="1" BorderBrush="#D0D0D0" BorderThickness="1,0,0,0">
+                                        <StackPanel>
+                                            <Button Style="{StaticResource SpinButton}" Tag="addPos" Click="OnSpinUp">
+                                                <Path Data="M 0 4 L 3 0 L 6 4 Z" Fill="#555555"/>
+                                            </Button>
+                                            <Button Style="{StaticResource SpinButton}" Tag="addPos" Click="OnSpinDown" Height="11" Margin="0,1,0,0">
+                                                <Path Data="M 0 0 L 3 4 L 6 0 Z" Fill="#555555"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
                             <TextBlock Text="个字符后插入" VerticalAlignment="Center"/>
                             <TextBox x:Name="AddPosTextInput" Width="190" Margin="6,0,0,0" TextChanged="OnRuleChanged"/>
                         </StackPanel>
@@ -187,18 +330,54 @@
 
                     <!-- 删除页 -->
                     <StackPanel x:Name="DelPanel" Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8" MinHeight="28">
                             <TextBlock Text="删除文件名中的" VerticalAlignment="Center"/>
                             <TextBox x:Name="DelKeywordInput" Width="500" Margin="8,0,0,0" TextChanged="OnRuleChanged"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel Orientation="Horizontal" MinHeight="28">
                             <CheckBox x:Name="DelByPosCheck" Content="扩展删除：从文件名第" VerticalAlignment="Center"
                                       Click="OnRuleChanged"/>
-                            <TextBox x:Name="DelPosInput" Width="54" Margin="6,0,6,0" TextChanged="OnDelPosChanged"
-                                     LostFocus="OnDelPosLostFocus"/>
+                            <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="17"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="DelPosInput" Grid.Column="0" BorderThickness="0" Height="24" Padding="3,0,1,0"
+                                             TextChanged="OnDelPosChanged" LostFocus="OnDelPosLostFocus"/>
+                                    <Border Grid.Column="1" BorderBrush="#D0D0D0" BorderThickness="1,0,0,0">
+                                        <StackPanel>
+                                            <Button Style="{StaticResource SpinButton}" Tag="delPos" Click="OnSpinUp">
+                                                <Path Data="M 0 4 L 3 0 L 6 4 Z" Fill="#555555"/>
+                                            </Button>
+                                            <Button Style="{StaticResource SpinButton}" Tag="delPos" Click="OnSpinDown" Height="11" Margin="0,1,0,0">
+                                                <Path Data="M 0 0 L 3 4 L 6 0 Z" Fill="#555555"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
                             <TextBlock Text="个字符起，共删除" VerticalAlignment="Center"/>
-                            <TextBox x:Name="DelCountInput" Width="54" Margin="6,0,6,0" TextChanged="OnDelCountChanged"
-                                     LostFocus="OnDelCountLostFocus"/>
+                            <Border Style="{StaticResource SpinBox}" Width="64" Margin="6,0,6,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="17"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="DelCountInput" Grid.Column="0" BorderThickness="0" Height="24" Padding="3,0,1,0"
+                                             TextChanged="OnDelCountChanged" LostFocus="OnDelCountLostFocus"/>
+                                    <Border Grid.Column="1" BorderBrush="#D0D0D0" BorderThickness="1,0,0,0">
+                                        <StackPanel>
+                                            <Button Style="{StaticResource SpinButton}" Tag="delCount" Click="OnSpinUp">
+                                                <Path Data="M 0 4 L 3 0 L 6 4 Z" Fill="#555555"/>
+                                            </Button>
+                                            <Button Style="{StaticResource SpinButton}" Tag="delCount" Click="OnSpinDown" Height="11" Margin="0,1,0,0">
+                                                <Path Data="M 0 0 L 3 4 L 6 0 Z" Fill="#555555"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
                             <TextBlock Text="个字符" VerticalAlignment="Center"/>
                         </StackPanel>
                     </StackPanel>

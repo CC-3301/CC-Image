@@ -11,18 +11,24 @@ namespace ImageUpscaleGui;
 public sealed class BatchRenameRules
 {
     // 默认取值（仅此处维护）
-    internal const string DefaultTabOrder = BatchRenameEvaluator.TabReplace + "," + BatchRenameEvaluator.TabSeq
-        + "," + BatchRenameEvaluator.TabAdd + "," + BatchRenameEvaluator.TabDelete;
+    internal const string DefaultTabOrder = BatchRenameEvaluator.TabWhole + "," + BatchRenameEvaluator.TabReplace
+        + "," + BatchRenameEvaluator.TabSeq + "," + BatchRenameEvaluator.TabAdd + "," + BatchRenameEvaluator.TabDelete;
     internal const string DefaultSeqTemplate = "#";
     internal static readonly string[] DefaultSeqPresets = { "#", "#. <SELF>", "#—<SELF>", "#_<SELF>", "pic_#", "file_#" };
 
-    // 页签顺序、启用勾选与序号预设列表（跨重启记忆）
+    // 页签顺序、启用勾选与序号预设列表（跨重启记忆）；页签默认全部不勾选
     public string TabOrder = DefaultTabOrder;
-    public bool ReplaceEnabled = true;
-    public bool SeqEnabled = true;
-    public bool AddEnabled = true;
-    public bool DeleteEnabled = true;
+    public bool WholeEnabled;
+    public bool ReplaceEnabled;
+    public bool SeqEnabled;
+    public bool AddEnabled;
+    public bool DeleteEnabled;
     public List<string> SeqPresets = new(DefaultSeqPresets);
+
+    // 整体页：文件名与扩展名各一组单选，空串表示留空
+    public string WholeName = "";
+    public string WholeExt = "";
+    public string WholeExtCustom = "";
 
     public string ReplaceFind = "";
     public string ReplaceWith = "";
@@ -54,11 +60,15 @@ public sealed class BatchRenameRules
     {
         TabOrder = BatchRenameEvaluator.NormalizeTabOrder(
             map.TryGetValue("LastBatchRenameTabOrder", out var v) ? v : DefaultTabOrder);
-        // 勾选默认开：只有明确写 "0" 才算关
-        ReplaceEnabled = !(map.TryGetValue("LastBatchRenameReplaceEnabled", out v) && v == "0");
-        SeqEnabled = !(map.TryGetValue("LastBatchRenameSeqEnabled", out v) && v == "0");
-        AddEnabled = !(map.TryGetValue("LastBatchRenameAddEnabled", out v) && v == "0");
-        DeleteEnabled = !(map.TryGetValue("LastBatchRenameDeleteEnabled", out v) && v == "0");
+        // 勾选默认关：只有明确写 "1" 才算开
+        WholeEnabled = map.TryGetValue("LastBatchRenameWholeEnabled", out v) && v == "1";
+        ReplaceEnabled = map.TryGetValue("LastBatchRenameReplaceEnabled", out v) && v == "1";
+        SeqEnabled = map.TryGetValue("LastBatchRenameSeqEnabled", out v) && v == "1";
+        AddEnabled = map.TryGetValue("LastBatchRenameAddEnabled", out v) && v == "1";
+        DeleteEnabled = map.TryGetValue("LastBatchRenameDeleteEnabled", out v) && v == "1";
+        WholeName = map.TryGetValue("LastBatchRenameWholeName", out v) && IsWholeName(v) ? v : "";
+        WholeExt = map.TryGetValue("LastBatchRenameWholeExt", out v) && IsWholeExt(v) ? v : "";
+        WholeExtCustom = map.TryGetValue("LastBatchRenameWholeExtCustom", out v) ? v : "";
         ReplaceFind = map.TryGetValue("LastBatchRenameReplaceFind", out v) ? v : "";
         ReplaceWith = map.TryGetValue("LastBatchRenameReplaceWith", out v) ? v : "";
         ReplaceRegex = map.TryGetValue("LastBatchRenameReplaceRegex", out v) && v == "1";
@@ -86,10 +96,14 @@ public sealed class BatchRenameRules
     public void AppendIni(StringBuilder sb)
     {
         sb.AppendLine($"LastBatchRenameTabOrder={TabOrder}");
+        sb.AppendLine($"LastBatchRenameWholeEnabled={(WholeEnabled ? 1 : 0)}");
         sb.AppendLine($"LastBatchRenameReplaceEnabled={(ReplaceEnabled ? 1 : 0)}");
         sb.AppendLine($"LastBatchRenameSeqEnabled={(SeqEnabled ? 1 : 0)}");
         sb.AppendLine($"LastBatchRenameAddEnabled={(AddEnabled ? 1 : 0)}");
         sb.AppendLine($"LastBatchRenameDeleteEnabled={(DeleteEnabled ? 1 : 0)}");
+        sb.AppendLine($"LastBatchRenameWholeName={WholeName}");
+        sb.AppendLine($"LastBatchRenameWholeExt={WholeExt}");
+        sb.AppendLine($"LastBatchRenameWholeExtCustom={WholeExtCustom}");
         sb.AppendLine($"LastBatchRenameReplaceFind={ReplaceFind}");
         sb.AppendLine($"LastBatchRenameReplaceWith={ReplaceWith}");
         sb.AppendLine($"LastBatchRenameReplaceRegex={(ReplaceRegex ? 1 : 0)}");
@@ -112,6 +126,13 @@ public sealed class BatchRenameRules
         sb.AppendLine($"LastBatchRenameClearAfter={(ClearAfter ? 1 : 0)}");
         sb.AppendLine($"LastBatchRenameOverwrite={(Overwrite ? 1 : 0)}");
     }
+
+    // 整体页单选取值白名单：非法值回退留空
+    private static bool IsWholeName(string value)
+        => value is BatchRenameEvaluator.WholeUpper or BatchRenameEvaluator.WholeLower or BatchRenameEvaluator.WholeTitle;
+
+    private static bool IsWholeExt(string value)
+        => value is BatchRenameEvaluator.WholeUpper or BatchRenameEvaluator.WholeLower or BatchRenameEvaluator.WholeCustom;
 
     // 数值字段：解析失败回退默认值，越界钳到范围内
     private static int TryRangedInt(IReadOnlyDictionary<string, string> map, string key, int fallback, int min, int max)
@@ -144,11 +165,20 @@ public sealed class BatchRenameInput
 // 批量重命名的规则叠加与校验：产出逐行处置的重命名计划，不碰界面
 internal static class BatchRenameEvaluator
 {
+    internal const string TabWhole = "whole";
     internal const string TabReplace = "replace";
     internal const string TabSeq = "seq";
     internal const string TabAdd = "add";
     internal const string TabDelete = "del";
-    internal static readonly string[] DefaultTabOrder = { TabReplace, TabSeq, TabAdd, TabDelete };
+    internal static readonly string[] DefaultTabOrder = { TabWhole, TabReplace, TabSeq, TabAdd, TabDelete };
+
+    // 整体页单选取值
+    internal const string WholeUpper = "upper";
+    internal const string WholeLower = "lower";
+    internal const string WholeTitle = "title";
+    internal const string WholeCustom = "custom";
+
+    private static readonly Regex WordRun = new("[A-Za-z0-9]+", RegexOptions.CultureInvariant);
 
     private static readonly Regex ReservedDeviceName =
         new("^(con|prn|aux|nul|com[1-9]|lpt[1-9])$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -230,6 +260,9 @@ internal static class BatchRenameEvaluator
             {
                 switch (tab)
                 {
+                    case TabWhole:
+                        ApplyWholeName(ref stem, rules);
+                        break;
                     case TabReplace:
                         ApplyReplace(ref stem, rules, regex, regexError, errors);
                         break;
@@ -244,6 +277,8 @@ internal static class BatchRenameEvaluator
                         break;
                 }
             }
+            if (order.Contains(TabWhole))
+                ApplyWholeExt(ref extension, rules);
             var newName = stem + extension;
             if (errors.Count == 0)
             {
@@ -352,6 +387,44 @@ internal static class BatchRenameEvaluator
         var dot = fullName.IndexOf('.');
         var baseName = dot >= 0 ? fullName.Substring(0, dot) : fullName;
         return ReservedDeviceName.IsMatch(baseName);
+    }
+
+    private static void ApplyWholeName(ref string stem, BatchRenameRules rules)
+    {
+        switch (rules.WholeName)
+        {
+            case WholeUpper:
+                stem = stem.ToUpperInvariant();
+                break;
+            case WholeLower:
+                stem = stem.ToLowerInvariant();
+                break;
+            case WholeTitle:
+                stem = WordRun.Replace(stem,
+                    m => m.Value.Substring(0, 1).ToUpperInvariant() + m.Value.Substring(1).ToLowerInvariant());
+                break;
+        }
+    }
+
+    // 扩展名规则：大写 / 小写只改扩展名文字，自定义去首尾空白与前导点后非空才替换
+    private static void ApplyWholeExt(ref string extension, BatchRenameRules rules)
+    {
+        switch (rules.WholeExt)
+        {
+            case WholeUpper:
+                if (extension.Length > 0)
+                    extension = extension.ToUpperInvariant();
+                break;
+            case WholeLower:
+                if (extension.Length > 0)
+                    extension = extension.ToLowerInvariant();
+                break;
+            case WholeCustom:
+                var custom = rules.WholeExtCustom.Trim().TrimStart('.');
+                if (custom.Length > 0)
+                    extension = "." + custom;
+                break;
+        }
     }
 
     private static void ApplyReplace(ref string stem, BatchRenameRules rules, Regex regex, bool regexError, List<string> errors)

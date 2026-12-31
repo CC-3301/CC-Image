@@ -6,7 +6,7 @@ using Xunit;
 
 namespace ImageUpscaleGui.Tests;
 
-// 批量重命名规则：页签顺序、四类规则叠加、校验与撞名、设置读写
+// 批量重命名规则：页签顺序、各类规则叠加（含整体大小写与扩展名）、校验与撞名、设置读写
 public class BatchRenameRulesTests
 {
     // 不存在的目录：避免磁盘上真实同名文件干扰撞名判定
@@ -18,6 +18,7 @@ public class BatchRenameRulesTests
 
     private static Dictionary<string, bool> Tabs(params string[] enabled) => new()
     {
+        [BatchRenameEvaluator.TabWhole] = enabled.Contains(BatchRenameEvaluator.TabWhole),
         [BatchRenameEvaluator.TabReplace] = enabled.Contains(BatchRenameEvaluator.TabReplace),
         [BatchRenameEvaluator.TabSeq] = enabled.Contains(BatchRenameEvaluator.TabSeq),
         [BatchRenameEvaluator.TabAdd] = enabled.Contains(BatchRenameEvaluator.TabAdd),
@@ -28,10 +29,14 @@ public class BatchRenameRulesTests
         => BatchRenameEvaluator.BuildPlan(names.Select(n => Row(n)).ToList(),
             BatchRenameEvaluator.DefaultTabOrder, tabs, rules);
 
+    private static BatchRenamePlan PlanWithOrder(
+        BatchRenameRules rules, string[] order, Dictionary<string, bool> tabs, params string[] names)
+        => BatchRenameEvaluator.BuildPlan(names.Select(n => Row(n)).ToList(), order, tabs, rules);
+
     [Theory]
-    [InlineData("seq, add, seq, bogus", "seq,add,replace,del")]
-    [InlineData("", "replace,seq,add,del")]
-    [InlineData(null, "replace,seq,add,del")]
+    [InlineData("seq, add, seq, bogus", "seq,add,whole,replace,del")]
+    [InlineData("", "whole,replace,seq,add,del")]
+    [InlineData(null, "whole,replace,seq,add,del")]
     public void 页签顺序只留已知项去重并补齐缺失项(string raw, string expected)
     {
         Assert.Equal(expected, BatchRenameEvaluator.NormalizeTabOrder(raw));
@@ -254,11 +259,15 @@ public class BatchRenameRulesTests
         var rules = new BatchRenameRules();
         rules.LoadIni(new Dictionary<string, string>());
 
-        Assert.Equal("replace,seq,add,del", rules.TabOrder);
-        Assert.True(rules.ReplaceEnabled);
-        Assert.True(rules.SeqEnabled);
-        Assert.True(rules.AddEnabled);
-        Assert.True(rules.DeleteEnabled);
+        Assert.Equal("whole,replace,seq,add,del", rules.TabOrder);
+        Assert.False(rules.WholeEnabled);
+        Assert.False(rules.ReplaceEnabled);
+        Assert.False(rules.SeqEnabled);
+        Assert.False(rules.AddEnabled);
+        Assert.False(rules.DeleteEnabled);
+        Assert.Equal("", rules.WholeName);
+        Assert.Equal("", rules.WholeExt);
+        Assert.Equal("", rules.WholeExtCustom);
         Assert.Equal("#", rules.SeqTemplate);
         Assert.Equal(1, rules.SeqStart);
         Assert.Equal(1, rules.SeqStep);
@@ -280,6 +289,8 @@ public class BatchRenameRulesTests
         {
             ["LastBatchRenameTabOrder"] = "seq,seq,bogus",
             ["LastBatchRenameReplaceEnabled"] = "0",
+            ["LastBatchRenameWholeName"] = "bogus",
+            ["LastBatchRenameWholeExt"] = "junk",
             ["LastBatchRenameSeqDigits"] = "99",
             ["LastBatchRenameSeqStep"] = "0",
             ["LastBatchRenameSeqStart"] = "-5",
@@ -287,8 +298,10 @@ public class BatchRenameRulesTests
             ["LastBatchRenameSeqPresets"] = "not json",
         });
 
-        Assert.Equal("seq,replace,add,del", rules.TabOrder);
+        Assert.Equal("seq,whole,replace,add,del", rules.TabOrder);
         Assert.False(rules.ReplaceEnabled);
+        Assert.Equal("", rules.WholeName);
+        Assert.Equal("", rules.WholeExt);
         Assert.Equal(9, rules.SeqDigits);
         Assert.Equal(1, rules.SeqStep);
         Assert.Equal(0, rules.SeqStart);
@@ -305,11 +318,15 @@ public class BatchRenameRulesTests
     {
         var original = new BatchRenameRules
         {
-            TabOrder = "seq,add,replace,del",
+            TabOrder = "seq,add,whole,replace,del",
+            WholeEnabled = true,
             ReplaceEnabled = false,
             SeqEnabled = false,
             AddEnabled = true,
             DeleteEnabled = false,
+            WholeName = "title",
+            WholeExt = "custom",
+            WholeExtCustom = "JPG",
             ReplaceFind = "old",
             ReplaceWith = "new",
             ReplaceRegex = true,
@@ -347,7 +364,11 @@ public class BatchRenameRulesTests
         loaded.LoadIni(map);
 
         Assert.Equal(original.TabOrder, loaded.TabOrder);
+        Assert.True(loaded.WholeEnabled);
         Assert.False(loaded.ReplaceEnabled);
+        Assert.Equal("title", loaded.WholeName);
+        Assert.Equal("custom", loaded.WholeExt);
+        Assert.Equal("JPG", loaded.WholeExtCustom);
         Assert.False(loaded.SeqEnabled);
         Assert.True(loaded.AddEnabled);
         Assert.False(loaded.DeleteEnabled);
@@ -372,5 +393,102 @@ public class BatchRenameRulesTests
         Assert.Equal(2, loaded.DelCount);
         Assert.True(loaded.ClearAfter);
         Assert.True(loaded.Overwrite);
+    }
+
+    [Fact]
+    public void 默认页签顺序整体在首位且全部不勾选()
+    {
+        Assert.Equal("whole,replace,seq,add,del", BatchRenameRules.DefaultTabOrder);
+        var rules = new BatchRenameRules();
+        Assert.False(rules.WholeEnabled);
+        Assert.False(rules.ReplaceEnabled);
+        Assert.False(rules.SeqEnabled);
+        Assert.False(rules.AddEnabled);
+        Assert.False(rules.DeleteEnabled);
+    }
+
+    [Fact]
+    public void 整体文件名规则按大写小写与单词首字母大写转换()
+    {
+        var upper = new BatchRenameRules { WholeName = BatchRenameEvaluator.WholeUpper };
+        Assert.Equal("MIXED CASE.JPG",
+            Plan(upper, Tabs(BatchRenameEvaluator.TabWhole), "Mixed Case.JPG").Steps[0].NewName);
+
+        var lower = new BatchRenameRules { WholeName = BatchRenameEvaluator.WholeLower };
+        Assert.Equal("mixed case.JPG",
+            Plan(lower, Tabs(BatchRenameEvaluator.TabWhole), "Mixed Case.JPG").Steps[0].NewName);
+
+        var title = new BatchRenameRules { WholeName = BatchRenameEvaluator.WholeTitle };
+        Assert.Equal("Hello World-Foo_Bar2.abc",
+            Plan(title, Tabs(BatchRenameEvaluator.TabWhole), "hello WORLD-foo_bar2.abc").Steps[0].NewName);
+        Assert.Equal("中文Abc 测试Def.txt",
+            Plan(title, Tabs(BatchRenameEvaluator.TabWhole), "中文abc 测试DEF.txt").Steps[0].NewName);
+    }
+
+    [Fact]
+    public void 整体扩展名规则按大写小写与自定义扩展名转换()
+    {
+        var upper = new BatchRenameRules { WholeExt = BatchRenameEvaluator.WholeUpper };
+        var tabWhole = Tabs(BatchRenameEvaluator.TabWhole);
+        Assert.Equal("photo.HEIC", Plan(upper, tabWhole, "photo.heic").Steps[0].NewName);
+        Assert.Equal("README", Plan(upper, tabWhole, "README").Steps[0].NewName);
+        // 整体未勾选时扩展名规则不生效
+        Assert.Equal("photo.heic", Plan(upper, Tabs(BatchRenameEvaluator.TabReplace), "photo.heic").Steps[0].NewName);
+
+        var lower = new BatchRenameRules { WholeExt = BatchRenameEvaluator.WholeLower };
+        Assert.Equal("photo.png", Plan(lower, tabWhole, "photo.PNG").Steps[0].NewName);
+
+        var custom = new BatchRenameRules
+        {
+            WholeExt = BatchRenameEvaluator.WholeCustom,
+            WholeExtCustom = "  ..mp4 ",
+        };
+        Assert.Equal("clip.mp4", Plan(custom, tabWhole, "clip.mov").Steps[0].NewName);
+        var noExt = Plan(custom, tabWhole, "README");
+        Assert.Equal("README.mp4", noExt.Steps[0].NewName);
+        Assert.Null(noExt.Steps[0].Error);
+
+        var blank = new BatchRenameRules
+        {
+            WholeExt = BatchRenameEvaluator.WholeCustom,
+            WholeExtCustom = " ... ",
+        };
+        var unchanged = Plan(blank, tabWhole, "clip.mov");
+        Assert.Equal("clip.mov", unchanged.Steps[0].NewName);
+        Assert.Equal(BatchRenameAction.None, unchanged.Steps[0].Action);
+
+        var illegal = new BatchRenameRules
+        {
+            WholeExt = BatchRenameEvaluator.WholeCustom,
+            WholeExtCustom = "jp/g",
+        };
+        Assert.Equal("含非法字符", Plan(illegal, tabWhole, "clip.mov").Steps[0].Error);
+    }
+
+    [Fact]
+    public void 整体页规则按页签顺序与其它规则叠加()
+    {
+        var rules = new BatchRenameRules
+        {
+            WholeName = BatchRenameEvaluator.WholeUpper,
+            AddPrefix = "pre_",
+        };
+        var tabs = Tabs(BatchRenameEvaluator.TabWhole, BatchRenameEvaluator.TabAdd);
+        var wholeFirst = PlanWithOrder(rules, new[]
+        {
+            BatchRenameEvaluator.TabWhole, BatchRenameEvaluator.TabAdd, BatchRenameEvaluator.TabReplace,
+            BatchRenameEvaluator.TabSeq, BatchRenameEvaluator.TabDelete,
+        }, tabs, "abc.txt");
+        Assert.Equal("pre_ABC.txt", wholeFirst.Steps[0].NewName);
+
+        var addFirst = PlanWithOrder(rules, new[]
+        {
+            BatchRenameEvaluator.TabAdd, BatchRenameEvaluator.TabWhole, BatchRenameEvaluator.TabReplace,
+            BatchRenameEvaluator.TabSeq, BatchRenameEvaluator.TabDelete,
+        }, tabs, "abc.txt");
+        Assert.Equal("PRE_ABC.txt", addFirst.Steps[0].NewName);
+
+        var disabled = Plan(rules, Tabs(BatchRenameEvaluator.TabAdd), "abc.txt");
+        Assert.Equal("pre_abc.txt", disabled.Steps[0].NewName);
     }
 }
