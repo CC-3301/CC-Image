@@ -104,6 +104,8 @@ public partial class MainWindow : Window
     private bool _running;
     // 本批已请求取消：覆盖取消请求落在项切换间隙、当前项仍以退出码 0 结束的情况
     private bool _cancelRequested;
+    // 批量重命名窗口（非模态，同一时间只开一个，随主窗口关闭）
+    private BatchRenameWindow _batchRenameWindow;
 
     public MainWindow()
     {
@@ -749,11 +751,18 @@ public partial class MainWindow : Window
         }
     }
 
-    // 「打开」：弹出模态批量重命名窗口；主窗口任务运行中也可打开，后台任务照常执行
+    // 「打开」：弹出非模态批量重命名窗口；已打开则激活；主窗口任务运行中也可打开，后台任务照常执行
     private void OnOpenBatchRename(object sender, RoutedEventArgs e)
     {
+        if (_batchRenameWindow != null)
+        {
+            _batchRenameWindow.Activate();
+            return;
+        }
         var dlg = new BatchRenameWindow { Owner = this };
-        dlg.ShowDialog();
+        dlg.Closed += (_, _) => _batchRenameWindow = null;
+        _batchRenameWindow = dlg;
+        dlg.Show();
     }
 
     // 取消：点击后立即灰置防止重复点击，并请求引擎取消（引擎在检查点自查，以退出码 4 结束）

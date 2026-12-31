@@ -9,6 +9,9 @@
         <Style TargetType="Button">
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
         <Style TargetType="TextBox">
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Height" Value="26"/>
@@ -73,7 +76,7 @@
             </Setter>
         </Style>
     </Window.Resources>
-    <Grid Margin="12">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <!-- 规则页签与规则面板区 -->
@@ -85,7 +88,7 @@
         </Grid.RowDefinitions>
 
         <!-- 顶部工具行：左侧添加、清空、撤销；右侧执行重命名 -->
-        <Grid Margin="0,0,0,8">
+        <Grid Margin="12,12,12,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -101,7 +104,7 @@
         </Grid>
 
         <!-- 规则页签与规则面板区 -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="1" Margin="12,0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -197,7 +200,7 @@
         </Grid>
 
         <!-- 文件列表：三列（名称 / 新名称 / 路径） -->
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="2" Margin="12,0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -273,16 +276,16 @@
         </Grid>
 
         <!-- 底部复选框 -->
-        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="12,8,12,8">
             <CheckBox x:Name="ClearAfterCheck" Content="重命名后清空文件列表" VerticalAlignment="Center"
                       Click="OnOptionChanged"/>
             <CheckBox x:Name="OverwriteCheck" Content="用新名称覆盖文件" VerticalAlignment="Center"
                       Margin="14,0,0,0" Click="OnOptionChanged"/>
         </StackPanel>
 
-        <!-- 底部状态栏：透明底 + 贯通分隔线；固定高 30 垂直居中；状态圆点（绿=信息/成功、红=错误）+ 文字 -->
+        <!-- 底部状态栏：占满整窗宽度、贴底；透明底 + 贯通分隔线；固定高 30 垂直居中；状态圆点（绿=信息/成功、红=错误）+ 文字 -->
         <Border x:Name="StatusBar" Grid.Row="4" Background="Transparent" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0"
-                Height="30" Padding="12,0">
+                Height="30" Padding="12,0" VerticalAlignment="Bottom">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock x:Name="StatusDot" Text="●" FontSize="12" Foreground="#1B5E20"
                            VerticalAlignment="Center" Margin="0,0,7,0"/>
