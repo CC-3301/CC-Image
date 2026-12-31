@@ -20,17 +20,14 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- 顶部：上一级、当前目录路径输入框、已选 N 项 -->
+        <!-- 顶部：上一级、当前目录路径输入框 -->
         <Grid Grid.Row="0" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <Button x:Name="UpButton" Grid.Column="0" Content="上一级" Width="64" Click="OnUp"/>
             <TextBox x:Name="PathBox" Grid.Column="1" Margin="8,0,0,0" KeyDown="OnPathKeyDown"/>
-            <TextBlock x:Name="SelectedCountText" Grid.Column="2" Text="已选 0 项"
-                       Margin="10,0,0,0" VerticalAlignment="Center"/>
         </Grid>
 
         <!-- 当前目录：文件夹在前、文件在后 -->
@@ -66,7 +63,7 @@
                        IsHitTestVisible="False" Visibility="Collapsed"/>
         </Grid>
 
-        <!-- 底部：左侧红字提示区，右侧取消与确定 -->
+        <!-- 底部：左侧红字提示区，右侧已选 N 项、取消与确定 -->
         <Grid Grid.Row="2" Margin="0,8,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -75,6 +72,8 @@
             <TextBlock x:Name="ErrorText" Grid.Column="0" Foreground="#B71C1C"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <TextBlock x:Name="SelectedCountText" Text="已选 0 项"
+                           Margin="0,0,12,0" VerticalAlignment="Center"/>
                 <Button x:Name="CancelButton" Content="取消" Width="72" IsCancel="True" Click="OnCancel"/>
                 <Button x:Name="OkButton" Content="确定" Width="72" Margin="8,0,0,0" Click="OnOk"/>
             </StackPanel>

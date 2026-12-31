@@ -107,13 +107,26 @@ public partial class AddPickerWindow : Window
 
     private void UpdateSelectedCount() => SelectedCountText.Text = $"已选 {_selected.Count} 项";
 
-    // 单击行切换选中（可多选）；双击文件夹进入该目录
+    // 单击行切换选中（可多选）；双击文件夹进入该目录，且不改变该行的选中状态
     private void OnEntryClick(object sender, MouseButtonEventArgs e)
     {
         var entry = FindEntry(e.OriginalSource as DependencyObject);
         if (entry == null)
             return;
         e.Handled = true;
+        if (e.ClickCount >= 2)
+        {
+            // 双击的第一次点击已切换选中，这里还原后只处理文件夹进入目录
+            ToggleSelected(entry);
+            if (entry.IsDirectory)
+                NavigateTo(entry.FullPath);
+            return;
+        }
+        ToggleSelected(entry);
+    }
+
+    private void ToggleSelected(PickerEntry entry)
+    {
         entry.IsSelected = !entry.IsSelected;
         if (entry.IsSelected)
             _selected.Add(entry.FullPath);
@@ -121,9 +134,6 @@ public partial class AddPickerWindow : Window
             _selected.Remove(entry.FullPath);
         ErrorText.Text = "";
         UpdateSelectedCount();
-        // 双击的第一次点击已切换选中，第二次再切换一次恢复原状后进入目录
-        if (e.ClickCount >= 2 && entry.IsDirectory)
-            NavigateTo(entry.FullPath);
     }
 
     private PickerEntry FindEntry(DependencyObject source)
