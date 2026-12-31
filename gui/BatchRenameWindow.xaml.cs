@@ -61,12 +61,10 @@ public partial class BatchRenameWindow : Window
     private static readonly Brush TabInactiveBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEC));
     private static readonly Brush TabBorderBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0xC6, 0xC6));
     private static readonly Brush TabOffBrush = new SolidColorBrush(Color.FromRgb(0x99, 0x99, 0x99));
-    private static readonly Brush StatusInfoBackground = new SolidColorBrush(Color.FromRgb(0xE8, 0xE8, 0xE8));
-    private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x33, 0x33, 0x33));
-    private static readonly Brush StatusSuccessBackground = new SolidColorBrush(Color.FromRgb(0xED, 0xF7, 0xED));
+    private static readonly Brush StatusInfoForeground = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
     private static readonly Brush StatusSuccessForeground = new SolidColorBrush(Color.FromRgb(0x1B, 0x5E, 0x20));
-    private static readonly Brush StatusErrorBackground = new SolidColorBrush(Color.FromRgb(0xFD, 0xEC, 0xEA));
     private static readonly Brush StatusErrorForeground = new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C));
+    private static readonly Brush SortArrowBrush = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A));
 
     private readonly List<BatchRenameItem> _items = new();
 
@@ -642,32 +640,38 @@ public partial class BatchRenameWindow : Window
 
     private void UpdateSortHeaders()
     {
-        NameHeader.Content = "名称" + SortMark(SortColumn.Name);
-        NewNameHeader.Content = "新名称" + SortMark(SortColumn.NewName);
-        PathHeader.Content = "路径" + SortMark(SortColumn.Path);
+        NameHeader.Content = BuildHeaderContent("名称", SortColumn.Name);
+        NewNameHeader.Content = BuildHeaderContent("新名称", SortColumn.NewName);
+        PathHeader.Content = BuildHeaderContent("路径", SortColumn.Path);
     }
 
-    private string SortMark(SortColumn column)
-        => _sortColumn == column ? (_sortAscending ? " ▲" : " ▼") : "";
+    // 列头文字 + 灰色排序箭头（升序 ▲ / 降序 ▼）
+    private object BuildHeaderContent(string label, SortColumn column)
+    {
+        if (_sortColumn != column)
+            return label;
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        panel.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+        panel.Children.Add(new TextBlock
+        {
+            Text = _sortAscending ? "▲" : "▼",
+            Foreground = SortArrowBrush,
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(3, 0, 0, 0)
+        });
+        return panel;
+    }
 
     private void SetStatus(string text, StatusKind kind)
     {
         StatusText.Text = text;
-        switch (kind)
+        StatusText.Foreground = kind switch
         {
-            case StatusKind.Success:
-                StatusBar.Background = StatusSuccessBackground;
-                StatusText.Foreground = StatusSuccessForeground;
-                break;
-            case StatusKind.Error:
-                StatusBar.Background = StatusErrorBackground;
-                StatusText.Foreground = StatusErrorForeground;
-                break;
-            default:
-                StatusBar.Background = StatusInfoBackground;
-                StatusText.Foreground = StatusInfoForeground;
-                break;
-        }
+            StatusKind.Success => StatusSuccessForeground,
+            StatusKind.Error => StatusErrorForeground,
+            _ => StatusInfoForeground
+        };
     }
 
     // 点列头：点当前列切换升序 / 降序，点其它列改为该列升序
