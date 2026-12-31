@@ -567,6 +567,22 @@ public partial class BatchRenameWindow : Window
     {
         if (sender is not Button { Tag: string template })
             return;
+        ApplyPreset(template);
+    }
+
+    // 左键在预设项上按下即填入模板并收起浮层
+    private void OnPresetListPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        var source = e.OriginalSource as DependencyObject ?? e.Source as DependencyObject;
+        if (FindAncestor<Button>(source) is { Tag: string template })
+        {
+            ApplyPreset(template);
+            e.Handled = true;
+        }
+    }
+
+    private void ApplyPreset(string template)
+    {
         SeqTemplateInput.Text = template;
         SeqPresetPopup.IsOpen = false;
         // 模板没变时不会触发 TextChanged，这里统一刷新
@@ -589,7 +605,8 @@ public partial class BatchRenameWindow : Window
     // 点窗口别处收起预设下拉（点预设按钮本身时交给点击切换）
     private void OnWindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (SeqPresetPopup != null && SeqPresetPopup.IsOpen && !SeqPresetButton.IsMouseOver)
+        if (SeqPresetPopup != null && SeqPresetPopup.IsOpen
+            && !SeqPresetButton.IsMouseOver && !SeqPresetPopup.IsMouseOver)
             SeqPresetPopup.IsOpen = false;
     }
 
@@ -958,6 +975,17 @@ public partial class BatchRenameWindow : Window
         _paths.Clear();
         RefreshView();
         SetStatus("已清空文件列表", StatusKind.Info);
+    }
+
+    // 选中一行后按 Delete 移出列表；执行中由 _executing 守卫，避免与改名操作交叉
+    private void OnFileListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_executing || e.Key != Key.Delete || FileList.SelectedItem is not BatchRenameRow row)
+            return;
+        _items.Remove(row.Item);
+        _paths.Remove(row.Item.FullPath);
+        RefreshView();
+        e.Handled = true;
     }
 
     // ---------- 执行与撤销 ----------

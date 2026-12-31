@@ -219,7 +219,7 @@
                             <Popup x:Name="SeqPresetPopup" PlacementTarget="{Binding ElementName=SeqPresetButton}"
                                    Placement="Bottom" StaysOpen="True">
                                 <Border Background="White" BorderBrush="#ADADAD" BorderThickness="1" MinWidth="170">
-                                    <StackPanel x:Name="SeqPresetList"/>
+                                    <StackPanel x:Name="SeqPresetList" PreviewMouseLeftButtonDown="OnPresetListPreviewMouseDown"/>
                                 </Border>
                             </Popup>
                         </StackPanel>
@@ -406,7 +406,8 @@
             </Grid>
             <Grid Grid.Row="1">
                 <ListView x:Name="FileList" Background="White" BorderBrush="#FFCCCCCC" BorderThickness="1"
-                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          KeyDown="OnFileListKeyDown">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
